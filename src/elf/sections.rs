@@ -73,6 +73,28 @@ pub struct SectionHeader {
 }
 
 impl SectionHeader {
+    /// The byte size of a section-header entry (`e_shentsize`).
+    pub(crate) fn size_for(is_64: bool) -> u16 {
+        if is_64 {
+            64
+        } else {
+            40
+        }
+    }
+
+    pub(crate) fn write(&self, w: &mut super::ElfWriter) {
+        w.u32(self.name);
+        w.u32(self.section_type.to_u32());
+        w.word(self.flags.bits());
+        w.word(self.addr);
+        w.word(self.offset);
+        w.word(self.size);
+        w.u32(self.link);
+        w.u32(self.info);
+        w.word(self.addr_align);
+        w.word(self.entry_size);
+    }
+
     pub(crate) fn read(r: &mut ElfReader) -> Result<Self> {
         Ok(Self {
             name: r.u32()?,

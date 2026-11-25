@@ -57,6 +57,38 @@ pub struct ProgramHeader {
 }
 
 impl ProgramHeader {
+    /// The byte size of a program-header entry (`e_phentsize`).
+    pub(crate) fn size_for(is_64: bool) -> u16 {
+        if is_64 {
+            56
+        } else {
+            32
+        }
+    }
+
+    pub(crate) fn write(&self, w: &mut super::ElfWriter) {
+        w.u32(self.segment_type.to_u32());
+        if w.is_64 {
+            // 64-bit puts flags right after the type; 32-bit puts them after
+            // memory_size (see read), so the two branches differ in field order.
+            w.u32(self.flags.bits());
+            w.u64(self.offset);
+            w.u64(self.vaddr);
+            w.u64(self.paddr);
+            w.u64(self.file_size);
+            w.u64(self.memory_size);
+            w.u64(self.align);
+        } else {
+            w.u32(self.offset as u32);
+            w.u32(self.vaddr as u32);
+            w.u32(self.paddr as u32);
+            w.u32(self.file_size as u32);
+            w.u32(self.memory_size as u32);
+            w.u32(self.flags.bits());
+            w.u32(self.align as u32);
+        }
+    }
+
     pub(crate) fn read(r: &mut ElfReader) -> Result<Self> {
         let segment_type = SegmentType::from_u32(r.u32()?);
         if r.is_64 {

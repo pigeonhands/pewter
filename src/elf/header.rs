@@ -86,3 +86,39 @@ pub struct ElfHeader {
     /// Index of the section holding section names.
     pub section_name_index: u16,
 }
+
+impl ElfHeader {
+    /// The byte size of an ELF header for `class` (`e_ehsize`): the file header
+    /// is a fixed size per class.
+    pub(crate) fn size_for(class: ElfClass) -> u16 {
+        match class {
+            ElfClass::Elf32 => 52,
+            ElfClass::Elf64 => 64,
+        }
+    }
+
+    pub(crate) fn write(&self, w: &mut super::ElfWriter) {
+        // e_ident: magic, class, data, version, OS/ABI, ABI version, 7 pad bytes.
+        w.bytes(&[0x7F, b'E', b'L', b'F']);
+        w.u8(self.class as u8);
+        w.u8(self.byte_order as u8);
+        w.u8(1);
+        w.u8(self.os_abi);
+        w.u8(self.abi_version);
+        w.bytes(&[0u8; 7]);
+        // The rest, in the same order ElfHeader::read consumes it from offset 16.
+        w.u16(self.file_type.to_u16());
+        w.u16(self.machine.to_u16());
+        w.u32(self.version);
+        w.word(self.entry);
+        w.word(self.program_header_offset);
+        w.word(self.section_header_offset);
+        w.u32(self.flags);
+        w.u16(self.header_size);
+        w.u16(self.program_header_entry_size);
+        w.u16(self.program_header_count);
+        w.u16(self.section_header_entry_size);
+        w.u16(self.section_header_count);
+        w.u16(self.section_name_index);
+    }
+}

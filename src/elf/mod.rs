@@ -1,5 +1,6 @@
 //! Reading ELF files (32 and 64 bit, either byte order).
 
+pub mod definition;
 mod file;
 mod header;
 pub mod image;
@@ -8,7 +9,9 @@ mod relocations;
 mod sections;
 mod segments;
 mod symbols;
+mod writer;
 
+pub use definition::{ElfImageDef, SectionDef};
 pub(crate) use file::c_str;
 pub use file::ElfFile;
 pub use header::*;
@@ -18,3 +21,4 @@ pub use relocations::*;
 pub use sections::*;
 pub use segments::*;
 pub use symbols::*;
+pub(crate) use writer::ElfWriter;
