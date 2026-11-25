@@ -1,7 +1,7 @@
 use bitflags::bitflags;
 
 use crate::{
-    error::{Result, PewterError},
+    error::{PewterError, Result},
     io::{Reader, WriteData, Writer},
     pe::{
         coff::CoffFileHeader,
@@ -110,7 +110,10 @@ mod tests {
         let header = ImageCor20Header {
             major_rt_version: 2,
             minor_rt_version: 5,
-            metadata: ImageDataDirectory { virtual_address: 0x2000, size: 0x100 },
+            metadata: ImageDataDirectory {
+                virtual_address: 0x2000,
+                size: 0x100,
+            },
             flags: Cor20Flags::IL_ONLY,
             entrypoint_token_or_rva: 0x06000001,
             ..Default::default()

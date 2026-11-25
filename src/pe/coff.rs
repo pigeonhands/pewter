@@ -227,7 +227,10 @@ mod tests {
     fn machine_round_trips_known_and_unknown_values() {
         assert_eq!(ImageFileMachine::from_u16(0x8664), ImageFileMachine::Amd64);
         assert_eq!(ImageFileMachine::Amd64.to_u16(), 0x8664);
-        assert_eq!(ImageFileMachine::from_u16(0xFD1D), ImageFileMachine::Other(0xFD1D));
+        assert_eq!(
+            ImageFileMachine::from_u16(0xFD1D),
+            ImageFileMachine::Other(0xFD1D)
+        );
         assert_eq!(ImageFileMachine::Other(0xFD1D).to_u16(), 0xFD1D);
     }
 

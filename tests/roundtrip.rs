@@ -9,7 +9,11 @@ fn test_images() -> Vec<std::path::PathBuf> {
     if let Some(path) = std::env::var_os("PEWTER_TEST_PE") {
         return vec![path.into()];
     }
-    let roots = ["/usr/share/dotnet", "/usr/lib/dotnet", r"C:\Program Files\dotnet"];
+    let roots = [
+        "/usr/share/dotnet",
+        "/usr/lib/dotnet",
+        r"C:\Program Files\dotnet",
+    ];
     let mut images: Vec<_> = roots
         .iter()
         .map(|r| std::path::Path::new(r).join("shared/Microsoft.NETCore.App"))
@@ -44,7 +48,11 @@ fn unmodified_write_is_identical() {
             continue;
         };
         let written = def.write_file().unwrap();
-        assert!(written == data, "{} differs after rewriting", path.display());
+        assert!(
+            written == data,
+            "{} differs after rewriting",
+            path.display()
+        );
     }
 }
 
@@ -61,14 +69,20 @@ fn added_section_is_readable() {
         .unwrap();
 
     let rva = def
-        .new_section(".extra", SectionFlags::CNT_INITIALIZED_DATA | SectionFlags::MEM_READ)
+        .new_section(
+            ".extra",
+            SectionFlags::CNT_INITIALIZED_DATA | SectionFlags::MEM_READ,
+        )
         .add_data(b"pewter") as u32;
     assert_eq!(rva as usize % alignment, 0);
     assert!(rva as usize >= last_end);
 
     let written = def.write_file().unwrap();
     let pe = PEFile::parse(&written).unwrap();
-    assert_eq!(&pe.sections.find_rva_data(rva as usize).unwrap()[..6], b"pewter");
+    assert_eq!(
+        &pe.sections.find_rva_data(rva as usize).unwrap()[..6],
+        b"pewter"
+    );
 
     let original = PEFile::parse(&sample).unwrap();
     for (a, b) in original.sections.0.iter().zip(pe.sections.0.iter()) {
@@ -98,11 +112,13 @@ fn cor20_header_round_trips_in_place() {
     let mut def = PEImageDef::from_pe_file(pe);
     let mut bytes = Vec::new();
     pewter::io::Writer::write(&mut bytes, &header).unwrap();
-    assert_eq!(def.read_at_rva(rva, ImageCor20Header::SIZE).unwrap(), &bytes[..]);
+    assert_eq!(
+        def.read_at_rva(rva, ImageCor20Header::SIZE).unwrap(),
+        &bytes[..]
+    );
     def.write_at_rva(rva, &bytes).unwrap();
     assert!(def.write_file().unwrap() == sample);
 }
-
 
 #[test]
 fn new_image_from_scratch() {
@@ -117,12 +133,17 @@ fn new_image_from_scratch() {
         OptionalHeader::new_pe32(ImageSubsystem::WindowsCui, 0x1000_0000),
     );
     let rva = def
-        .new_section(".text", SectionFlags::CNT_CODE | SectionFlags::MEM_EXECUTE | SectionFlags::MEM_READ)
+        .new_section(
+            ".text",
+            SectionFlags::CNT_CODE | SectionFlags::MEM_EXECUTE | SectionFlags::MEM_READ,
+        )
         .add_data(b"code");
     assert_eq!(rva, 0x2000);
 
     let written = def.write_file().unwrap();
-    assert!(written.windows(39).any(|w| w == b"This program cannot be run in DOS mode."));
+    assert!(written
+        .windows(39)
+        .any(|w| w == b"This program cannot be run in DOS mode."));
     let pe = PEFile::parse(&written).unwrap();
     assert_eq!(pe.coff_header.machine, ImageFileMachine::I386);
     let header = pe.optional_header.as_ref().unwrap();

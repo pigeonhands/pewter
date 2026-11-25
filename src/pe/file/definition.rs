@@ -262,9 +262,7 @@ impl PEImageDef {
         section.data.get((rva - section.virtual_address) as usize..)
     }
 
-    pub fn read_tls_directory(
-        &self,
-    ) -> Result<Option<super::super::sections::tls::TlsDirectory>> {
+    pub fn read_tls_directory(&self) -> Result<Option<super::super::sections::tls::TlsDirectory>> {
         use super::super::sections::tls::TlsDirectory;
         let dir = self.optional_header.data_directories.tls_table;
         if dir.is_null() {

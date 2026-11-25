@@ -31,9 +31,9 @@ impl ParseSectionData for ExceptionHandlerDataDirectory {
     ) -> Result<Self> {
         let mut reader = section_data;
         let val = match coff_header.machine {
-            ImageFileMachine::MipsFPU | ImageFileMachine::R4000 => Self::Mips32(
-                Mips32ExceptionHandlerTable::read(&mut reader)?,
-            ),
+            ImageFileMachine::MipsFPU | ImageFileMachine::R4000 => {
+                Self::Mips32(Mips32ExceptionHandlerTable::read(&mut reader)?)
+            }
             ImageFileMachine::Arm | ImageFileMachine::PowerPC | ImageFileMachine::PowerPCFP => {
                 Self::ArmPowerPCSH4WindowsCE(ArmPowerPCSH4WindowsCEExceptionHandlerTable::read(
                     &mut reader,

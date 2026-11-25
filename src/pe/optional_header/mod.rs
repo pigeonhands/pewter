@@ -56,21 +56,23 @@ impl OptionalHeader {
                 base_of_data: Some(0),
                 ..Default::default()
             },
-            windows_specific_fields: OptionalHeaderWindowsSpecific::PE32(OptionalHeaderWindowsSpecificFields {
-                image_base,
-                section_alignment: 0x2000,
-                file_alignment: 0x200,
-                major_operating_system_version: 4,
-                major_subsystem_version: 4,
-                subsystem,
-                dll_characteristics: Self::default_dll_characteristics(),
-                size_of_stack_reserve: 0x10_0000,
-                size_of_stack_commit: 0x1000,
-                size_of_heap_reserve: 0x10_0000,
-                size_of_heap_commit: 0x1000,
-                number_of_rva_and_sizes: 16,
-                ..Default::default()
-            }),
+            windows_specific_fields: OptionalHeaderWindowsSpecific::PE32(
+                OptionalHeaderWindowsSpecificFields {
+                    image_base,
+                    section_alignment: 0x2000,
+                    file_alignment: 0x200,
+                    major_operating_system_version: 4,
+                    major_subsystem_version: 4,
+                    subsystem,
+                    dll_characteristics: Self::default_dll_characteristics(),
+                    size_of_stack_reserve: 0x10_0000,
+                    size_of_stack_commit: 0x1000,
+                    size_of_heap_reserve: 0x10_0000,
+                    size_of_heap_commit: 0x1000,
+                    number_of_rva_and_sizes: 16,
+                    ..Default::default()
+                },
+            ),
             data_directories: DataDirectories::default(),
         }
     }
@@ -83,21 +85,23 @@ impl OptionalHeader {
                 major_linker_version: 48,
                 ..Default::default()
             },
-            windows_specific_fields: OptionalHeaderWindowsSpecific::PE32Plus(OptionalHeaderWindowsSpecificFields {
-                image_base,
-                section_alignment: 0x2000,
-                file_alignment: 0x200,
-                major_operating_system_version: 4,
-                major_subsystem_version: 4,
-                subsystem,
-                dll_characteristics: Self::default_dll_characteristics(),
-                size_of_stack_reserve: 0x40_0000,
-                size_of_stack_commit: 0x4000,
-                size_of_heap_reserve: 0x10_0000,
-                size_of_heap_commit: 0x2000,
-                number_of_rva_and_sizes: 16,
-                ..Default::default()
-            }),
+            windows_specific_fields: OptionalHeaderWindowsSpecific::PE32Plus(
+                OptionalHeaderWindowsSpecificFields {
+                    image_base,
+                    section_alignment: 0x2000,
+                    file_alignment: 0x200,
+                    major_operating_system_version: 4,
+                    major_subsystem_version: 4,
+                    subsystem,
+                    dll_characteristics: Self::default_dll_characteristics(),
+                    size_of_stack_reserve: 0x40_0000,
+                    size_of_stack_commit: 0x4000,
+                    size_of_heap_reserve: 0x10_0000,
+                    size_of_heap_commit: 0x2000,
+                    number_of_rva_and_sizes: 16,
+                    ..Default::default()
+                },
+            ),
             data_directories: DataDirectories::default(),
         }
     }

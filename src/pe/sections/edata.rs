@@ -8,12 +8,12 @@ use crate::{
     containers::Table,
     error::{PewterError, Result},
     image::Export,
-    vec,
     io::{ReadData, WriteData, Writer},
     pe::{
         coff::CoffFileHeader,
         optional_header::{data_directories::ImageDataDirectory, OptionalHeader},
     },
+    vec,
 };
 
 use super::ParseSectionData;
@@ -103,9 +103,7 @@ impl ExportTableDataDirectory {
         let export_name_table = Table(
             name_pointer_table
                 .iter()
-                .map(|ptr| {
-                    rva_data(ptr.0, "Failed to map export name inside image").map(c_string)
-                })
+                .map(|ptr| rva_data(ptr.0, "Failed to map export name inside image").map(c_string))
                 .collect::<Result<Vec<_>>>()?,
         );
 

@@ -54,18 +54,16 @@ impl Writer for PEStream<&mut [u8]> {
 
 impl Writer for PEStream<Vec<u8>> {
     fn write_slice(&mut self, data: &[u8]) -> Result<()> {
-
-
         let end_pos = self.position + data.len();
         if self.buffer.len() < end_pos {
-            let mut buffer : Vec<MaybeUninit<u8>> = {
+            let mut buffer: Vec<MaybeUninit<u8>> = {
                 let buffer = core::mem::take(&mut self.buffer);
                 unsafe { core::mem::transmute(buffer) }
             };
             buffer.reserve(data.len() - self.buffer.capacity());
-            unsafe { 
+            unsafe {
                 self.buffer.set_len(end_pos);
-                let buffer : Vec<u8> = core::mem::transmute(buffer);
+                let buffer: Vec<u8> = core::mem::transmute(buffer);
                 let _ = core::mem::replace(&mut self.buffer, buffer);
             };
         }

@@ -1,10 +1,10 @@
 pub mod base_relocation;
 pub mod certificate;
+pub mod cor20;
 pub mod edata;
 pub mod idata;
 pub mod pdata;
 pub mod rsrc;
-pub mod cor20;
 pub mod tls;
 use crate::containers::Table;
 use crate::error::{PewterError, Result};
@@ -47,7 +47,8 @@ impl SectionTable {
             *b = *n;
         }
 
-        self.iter().find(|section| section.name == check_name_buffer)
+        self.iter()
+            .find(|section| section.name == check_name_buffer)
     }
 
     #[inline(always)]
@@ -363,7 +364,6 @@ impl<'a> Sections<'a> {
         sections.map(|s| Self(Table(s)))
     }
 
-
     #[inline(always)]
     pub fn find_rva(&self, virtual_address: usize) -> Option<&SectionRow<'a>> {
         if virtual_address == 0 {
@@ -456,7 +456,6 @@ pub struct SpecialSections {
     /// The TLS directory
     pub tls_directory: Option<tls::TlsDirectory>,
 }
-
 
 #[cfg(test)]
 mod tests {

@@ -10,7 +10,10 @@ use pewter::{
 
 fn readelf(args: &[&str], path: &str) -> Option<String> {
     let output = Command::new("readelf").args(args).arg(path).output().ok()?;
-    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn check_against_readelf(path: &str) {
@@ -22,7 +25,11 @@ fn check_against_readelf(path: &str) {
         return;
     };
     for section in elf.sections.iter().filter(|s| !s.name.is_empty()) {
-        assert!(sections.contains(&format!(" {} ", section.name)), "{} not in readelf output", section.name);
+        assert!(
+            sections.contains(&format!(" {} ", section.name)),
+            "{} not in readelf output",
+            section.name
+        );
     }
 
     let relocations = readelf(&["-rW"], path).unwrap();
@@ -32,23 +39,50 @@ fn check_against_readelf(path: &str) {
         ElfMachine::AArch64 => "R_AARCH64_RELATIVE",
         _ => return,
     };
-    let expected = relocations.lines().filter(|l| l.contains(relative_name)).count();
+    let expected = relocations
+        .lines()
+        .filter(|l| l.contains(relative_name))
+        .count();
     let relative = elf.header.machine.relative_relocation_type().unwrap();
-    let actual = elf.relocations().unwrap().iter().filter(|r| r.relocation_type == relative).count();
+    let actual = elf
+        .relocations()
+        .unwrap()
+        .iter()
+        .filter(|r| r.relocation_type == relative)
+        .count();
     assert_eq!(actual, expected, "relative relocation count for {}", path);
 
     let symbols = readelf(&["--dyn-syms", "-W"], path).unwrap();
-    let dynamic: Vec<_> = elf.symbols().unwrap().into_iter().filter(|s| s.dynamic).collect();
+    let dynamic: Vec<_> = elf
+        .symbols()
+        .unwrap()
+        .into_iter()
+        .filter(|s| s.dynamic)
+        .collect();
     let mut checked = 0;
     for line in symbols.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();
-        let Some(index) = fields.first().and_then(|f| f.strip_suffix(':')).and_then(|n| n.parse::<usize>().ok()) else {
+        let Some(index) = fields
+            .first()
+            .and_then(|f| f.strip_suffix(':'))
+            .and_then(|n| n.parse::<usize>().ok())
+        else {
             continue;
         };
         let symbol = &dynamic[index];
-        assert_eq!(symbol.value, u64::from_str_radix(fields[1], 16).unwrap(), "value of {}", symbol.name);
+        assert_eq!(
+            symbol.value,
+            u64::from_str_radix(fields[1], 16).unwrap(),
+            "value of {}",
+            symbol.name
+        );
         if !symbol.name.is_empty() {
-            assert!(line.contains(&format!(" {}", symbol.name)), "{} not on line {}", symbol.name, line);
+            assert!(
+                line.contains(&format!(" {}", symbol.name)),
+                "{} not on line {}",
+                symbol.name,
+                line
+            );
         }
         checked += 1;
     }
@@ -65,10 +99,19 @@ fn parses_own_test_binary() {
     }
     let elf = ElfFile::parse(&data).unwrap();
     assert!(elf.section_by_name(".text").is_some());
-    assert!(elf.program_headers.iter().any(|p| p.segment_type == SegmentType::Load));
+    assert!(elf
+        .program_headers
+        .iter()
+        .any(|p| p.segment_type == SegmentType::Load));
     let text = elf.section_by_name(".text").unwrap();
-    assert_eq!(elf.vaddr_to_offset(text.header.addr), Some(text.header.offset as usize));
-    assert_eq!(elf.offset_to_vaddr(text.header.offset as usize), Some(text.header.addr));
+    assert_eq!(
+        elf.vaddr_to_offset(text.header.addr),
+        Some(text.header.offset as usize)
+    );
+    assert_eq!(
+        elf.offset_to_vaddr(text.header.offset as usize),
+        Some(text.header.addr)
+    );
 }
 
 #[test]
@@ -81,7 +124,10 @@ fn libc_matches_readelf() {
     let data = std::fs::read(path).unwrap();
     let elf = ElfFile::parse(&data).unwrap();
     assert_eq!(elf.header.file_type, ElfType::Dyn);
-    assert!(elf.sections.iter().any(|s| s.header.section_type == SectionType::DynSym));
+    assert!(elf
+        .sections
+        .iter()
+        .any(|s| s.header.section_type == SectionType::DynSym));
     let malloc = elf.find_symbol("malloc").unwrap().unwrap();
     assert!(malloc.is_defined() && malloc.size > 0);
     check_against_readelf(path);
@@ -111,7 +157,10 @@ fn il2cpp_game_assembly() {
     };
     let data = std::fs::read(&path).unwrap();
     let elf = ElfFile::parse(&data).unwrap();
-    let init = elf.find_symbol("il2cpp_init").unwrap().expect("il2cpp_init export");
+    let init = elf
+        .find_symbol("il2cpp_init")
+        .unwrap()
+        .expect("il2cpp_init export");
     assert!(init.is_defined());
     let pointers = elf.relocated_pointers().unwrap();
     assert!(!pointers.is_empty());
@@ -128,10 +177,18 @@ fn libc_loads_as_elf_with_exports() {
     };
     let image = AnyImage::load(&data).unwrap();
     assert!(matches!(image, AnyImage::Elf(_)));
-    assert_eq!(image.machine(), ImageFileMachine::from_elf(ElfMachine::X86_64));
+    assert_eq!(
+        image.machine(),
+        ImageFileMachine::from_elf(ElfMachine::X86_64)
+    );
     let exports = image.exports().unwrap();
-    let malloc = exports.iter().find(|e| e.name.as_deref() == Some("malloc")).unwrap();
-    let ExportLocation::Address(vaddr) = malloc.location else { panic!() };
+    let malloc = exports
+        .iter()
+        .find(|e| e.name.as_deref() == Some("malloc"))
+        .unwrap();
+    let ExportLocation::Address(vaddr) = malloc.location else {
+        panic!()
+    };
     assert!(image.is_mapped(vaddr));
     assert!(exports.windows(2).all(|w| w[0].name < w[1].name));
 }

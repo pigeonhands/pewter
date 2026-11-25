@@ -54,10 +54,7 @@ impl TlsDirectory {
 
     /// Returns the TLS callback array. Each entry is a VA; the array is
     /// terminated by a null pointer. `resolve_va` maps a VA to file data.
-    pub fn callbacks(
-        &self,
-        resolve_va: impl Fn(u64) -> Option<u64>,
-    ) -> Table<u64> {
+    pub fn callbacks(&self, resolve_va: impl Fn(u64) -> Option<u64>) -> Table<u64> {
         let mut out = Table::new();
         if self.address_of_callbacks == 0 {
             return out;

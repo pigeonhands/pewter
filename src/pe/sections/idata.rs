@@ -382,7 +382,10 @@ mod tests {
         let bytes = dll.write_file().unwrap();
 
         let pe = PEFile::parse(&bytes).unwrap();
-        let imports = pe.read_import_table().unwrap().expect("import table present");
+        let imports = pe
+            .read_import_table()
+            .unwrap()
+            .expect("import table present");
         let entry = &imports.entries.0[0];
         assert_eq!(entry.dll_name, "xur_stub.dll");
         let names: crate::vec::Vec<&str> = entry

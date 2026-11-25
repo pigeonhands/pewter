@@ -16,14 +16,28 @@ fn sample() -> Option<Vec<u8>> {
 fn export_table_is_read() {
     let Some(data) = sample() else { return };
     let pe = PEFile::parse(&data).unwrap();
-    let export_dir = pe.optional_header.as_ref().unwrap().data_directories.export_table;
+    let export_dir = pe
+        .optional_header
+        .as_ref()
+        .unwrap()
+        .data_directories
+        .export_table;
     let exports = pe.read_export_table().unwrap().unwrap();
     let dir = &exports.export_directory_table;
 
     assert!(exports.dll_name.eq_ignore_ascii_case("kernel32.dll"));
-    assert_eq!(exports.export_address_table.len(), dir.address_table_entries as usize);
-    assert_eq!(exports.export_name_table.len(), dir.number_of_name_pointers as usize);
-    assert_eq!(exports.export_ordinal_table.len(), exports.export_name_table.len());
+    assert_eq!(
+        exports.export_address_table.len(),
+        dir.address_table_entries as usize
+    );
+    assert_eq!(
+        exports.export_name_table.len(),
+        dir.number_of_name_pointers as usize
+    );
+    assert_eq!(
+        exports.export_ordinal_table.len(),
+        exports.export_name_table.len()
+    );
     assert!(exports.export_name_table.windows(2).all(|w| w[0] < w[1]));
 
     let lookup = |name: &str| {
@@ -60,22 +74,36 @@ fn built_export_table_is_read() {
         OptionalHeader::new_pe32_plus(ImageSubsystem::WindowsCui, 0x1_8000_0000),
     );
     let text = def
-        .new_section(".text", SectionFlags::CNT_CODE | SectionFlags::MEM_EXECUTE | SectionFlags::MEM_READ)
+        .new_section(
+            ".text",
+            SectionFlags::CNT_CODE | SectionFlags::MEM_EXECUTE | SectionFlags::MEM_READ,
+        )
         .add_data(&[0xC3; 16]) as u32;
 
     let exports = [
         ExportDef::rva("Zeta", text),
         ExportDef::forwarder("AcquireLock", "NTDLL.RtlAcquireSRWLockExclusive"),
-        ExportDef { name: None, target: ExportTarget::Rva(text + 8) },
+        ExportDef {
+            name: None,
+            target: ExportTarget::Rva(text + 8),
+        },
         ExportDef::rva("Alpha", text + 4),
     ];
     let rva = def.add_export_table("test.dll", 1, &exports).unwrap();
 
     let written = def.write_file().unwrap();
     let pe = PEFile::parse(&written).unwrap();
-    let export_dir = pe.optional_header.as_ref().unwrap().data_directories.export_table;
+    let export_dir = pe
+        .optional_header
+        .as_ref()
+        .unwrap()
+        .data_directories
+        .export_table;
     assert_eq!(export_dir.virtual_address, rva);
-    assert_eq!(pe.sections.find_rva(rva as usize).unwrap().row.name_str(), ".edata");
+    assert_eq!(
+        pe.sections.find_rva(rva as usize).unwrap().row.name_str(),
+        ".edata"
+    );
 
     let table = pe.read_export_table().unwrap().unwrap();
     assert_eq!(table.dll_name, "test.dll");
@@ -113,13 +141,20 @@ fn loaded_pe_exports_include_forwarders() {
     let image = AnyImage::load(&data).unwrap();
     assert!(matches!(image, AnyImage::Pe(_)));
     let exports = image.exports().unwrap();
-    let find = |name: &str| exports.iter().find(|e| e.name.as_deref() == Some(name)).unwrap();
+    let find = |name: &str| {
+        exports
+            .iter()
+            .find(|e| e.name.as_deref() == Some(name))
+            .unwrap()
+    };
 
     assert_eq!(
         find("AcquireSRWLockExclusive").location,
         ExportLocation::Forwarder("NTDLL.RtlAcquireSRWLockExclusive".into())
     );
-    let ExportLocation::Address(vaddr) = find("CreateFileA").location else { panic!() };
+    let ExportLocation::Address(vaddr) = find("CreateFileA").location else {
+        panic!()
+    };
     assert!(image.is_mapped(vaddr));
 }
 
@@ -143,7 +178,10 @@ fn forward_exports_keeps_ordinals() {
     ];
     let (base, defs) = forward_all_exports(&exports, "real");
     assert_eq!(base, 5);
-    let targets: Vec<_> = defs.iter().map(|d| (d.name.as_deref(), &d.target)).collect();
+    let targets: Vec<_> = defs
+        .iter()
+        .map(|d| (d.name.as_deref(), &d.target))
+        .collect();
     let fwd = |s: &str| ExportTarget::Forwarder(s.into());
     assert_eq!(
         targets,
@@ -176,7 +214,10 @@ fn forward_exports_callback_chooses_each_target() {
         _ => e.forwarder_in("real").map(ExportTarget::Forwarder),
     });
     assert_eq!(base, 1);
-    let targets: Vec<_> = defs.iter().map(|d| (d.name.as_deref().unwrap(), &d.target)).collect();
+    let targets: Vec<_> = defs
+        .iter()
+        .map(|d| (d.name.as_deref().unwrap(), &d.target))
+        .collect();
     assert_eq!(
         targets,
         [

@@ -1,6 +1,9 @@
-use std::{env, path::{PathBuf}};
+use std::{env, path::PathBuf};
 
-use pewter::pe::{PEFile, definition::PEImageDef, sections::{SectionFlags}, optional_header::data_directories::ImageDataDirectory};
+use pewter::pe::{
+    definition::PEImageDef, optional_header::data_directories::ImageDataDirectory,
+    sections::SectionFlags, PEFile,
+};
 
 fn main() {
     let mut args = env::args();
@@ -15,29 +18,30 @@ fn main() {
 
     if &arg == "patch" {
         let mut def = PEImageDef::from_pe_file(pe);
-       
+
         let dotnet_vaddr = {
-            let new_section = def.new_section(".net", SectionFlags::MEM_READ | SectionFlags::CNT_INITIALIZED_DATA);
+            let new_section = def.new_section(
+                ".net",
+                SectionFlags::MEM_READ | SectionFlags::CNT_INITIALIZED_DATA,
+            );
             new_section.virtual_size = 0x1000;
-            new_section.add_data(&[1,2,3,4,5])
+            new_section.add_data(&[1, 2, 3, 4, 5])
         };
-         
+
         def.optional_header.data_directories.clr_runtime_header = ImageDataDirectory {
             virtual_address: dotnet_vaddr as u32,
             size: 6,
-        };  
-        
+        };
+
         let pacthed_data = def.write_file().unwrap();
 
         let pe = PEFile::parse(&pacthed_data).unwrap();
-       println!("{:#?}", pe);
+        println!("{:#?}", pe);
 
-       current_exec.set_extension("patched.exe");
-       std::fs::write(&current_exec, &pacthed_data).unwrap();
-       println!("Patched self {}", current_exec.display());
-
-
-    }else{
+        current_exec.set_extension("patched.exe");
+        std::fs::write(&current_exec, &pacthed_data).unwrap();
+        println!("Patched self {}", current_exec.display());
+    } else {
         println!("{:#?}", pe);
         println!("Loaded self (did not patch)")
     }
@@ -49,5 +53,4 @@ fn main() {
     //         .unwrap();
     //     println!("Import table is in {} section", section.name_str());
     // }
-
 }

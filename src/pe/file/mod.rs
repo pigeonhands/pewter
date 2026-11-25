@@ -10,7 +10,7 @@ use crate::pe::{coff, dos, optional_header, options::Options, sections::SectionT
 use super::{
     optional_header::data_directories::{DataDirectories, ImageDataDirectory},
     sections::{
-        base_relocation, certificate, edata, idata, pdata, rsrc, cor20, tls, ParseSectionData,
+        base_relocation, certificate, cor20, edata, idata, pdata, rsrc, tls, ParseSectionData,
         Sections,
     },
 };
@@ -144,9 +144,7 @@ impl<'a> PEFile<'a> {
     }
 
     #[inline(always)]
-    pub fn read_clr_runtime_header(
-        &self,
-    ) -> Result<Option<cor20::ImageCor20Header>> {
+    pub fn read_clr_runtime_header(&self) -> Result<Option<cor20::ImageCor20Header>> {
         self.read_section_data(|dirs| &dirs.clr_runtime_header)
     }
 
