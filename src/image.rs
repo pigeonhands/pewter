@@ -10,9 +10,13 @@
 use crate::{
     boxed::Box,
     elf::{ElfFile, RelocatedPointers, SegmentFlags, SegmentType, SymbolBinding, SymbolType},
-    error::Result,
+    error::{PewterError, Result},
     format,
-    pe::{coff::ImageFileMachine, file::definition::PEImageDef, sections::SectionFlags},
+    pe::{
+        coff::ImageFileMachine,
+        file::definition::PEImageDef,
+        sections::{edata, SectionFlags},
+    },
     string::String,
     vec::Vec,
 };
@@ -48,6 +52,27 @@ pub enum ExportLocation {
     Address(u64),
     /// A PE forwarder to a symbol in another DLL, such as `"NTDLL.RtlAllocateHeap"`.
     Forwarder(String),
+}
+
+/// How to build a forwarding proxy with [`AnyImage::forwarding_proxy`].
+///
+/// The proxy forwards the real library's exports to `forward_to` (a renamed copy
+/// of the real library) and makes the loader auto-load `payload` (e.g. an
+/// injector stub) so its init runs when the game loads the proxy.
+#[derive(Debug, Clone)]
+pub struct ProxyConfig<'a> {
+    /// The proxy's own module name (used for the PE export directory name).
+    pub module_name: &'a str,
+    /// Module the forwarders point at — a renamed copy of the real library
+    /// (e.g. `dxgi_orig`), so the proxy does not forward to itself.
+    pub forward_to: &'a str,
+    /// Module the loader auto-loads alongside the proxy (the payload/stub).
+    pub payload: &'a str,
+    /// A symbol to import from `payload` so a PE loader binds it (ELF uses
+    /// `payload` as a `DT_NEEDED` and ignores this).
+    pub payload_symbol: &'a str,
+    /// ELF only: re-export the real symbols (vs a minimal `DT_NEEDED` proxy).
+    pub reexport: bool,
 }
 
 /// Reads a loaded binary by virtual address, as it will be after relocation.
@@ -155,6 +180,16 @@ impl<'a> ElfImage<'a> {
     pub fn elf(&self) -> &ElfFile<'a> {
         &self.elf
     }
+
+    /// Build a forwarding proxy `.so` for this image (see [`ProxyConfig`]).
+    ///
+    /// Not implemented yet — pending the ELF writer. Returns an error.
+    pub fn forwarding_proxy(&self, config: &ProxyConfig) -> Result<Vec<u8>> {
+        let _ = config;
+        Err(PewterError::invalid_image_format(
+            "ELF proxy generation is not implemented yet (pending the ELF writer)",
+        ))
+    }
 }
 
 impl LoadedImage for ElfImage<'_> {
@@ -246,6 +281,22 @@ impl PeImage {
     /// The preferred image base.
     pub fn image_base(&self) -> u64 {
         self.image_base
+    }
+
+    /// Build a forwarding proxy DLL for this image (see [`ProxyConfig`]): forward
+    /// every export to `forward_to` and import `payload` so the loader loads it.
+    pub fn forwarding_proxy(&self, config: &ProxyConfig) -> Result<Vec<u8>> {
+        let machine = self
+            .machine()
+            .ok_or_else(|| PewterError::invalid_image_format("image has no PE machine type"))?;
+        let exports = self.exports()?;
+        let (ordinal_base, forwarded) = edata::forward_all_exports(&exports, config.forward_to);
+
+        let mut dll = PEImageDef::new_dll(machine);
+        dll.add_export_table(config.module_name, ordinal_base, &forwarded)?;
+        let imports: [(&str, &[&str]); 1] = [(config.payload, &[config.payload_symbol])];
+        dll.add_import_table(&imports)?;
+        dll.write_file()
     }
 }
 
@@ -374,6 +425,16 @@ impl<'a> AnyImage<'a> {
             Self::Elf(_) => None,
         }
     }
+
+    /// Build a forwarding proxy (PE `.dll` or ELF `.so`, matching this image) and
+    /// return its bytes. Forwards to the format-specific implementation. See
+    /// [`ProxyConfig`]. (ELF is not implemented yet.)
+    pub fn forwarding_proxy(&self, config: &ProxyConfig) -> Result<Vec<u8>> {
+        match self {
+            Self::Pe(image) => image.forwarding_proxy(config),
+            Self::Elf(image) => image.forwarding_proxy(config),
+        }
+    }
 }
 
 impl LoadedImage for AnyImage<'_> {
@@ -495,5 +556,51 @@ mod tests {
         assert_eq!(image.c_str(0x1000).as_deref(), Some("hello"));
         // Unmapped start reads nothing.
         assert_eq!(image.c_str(0x2000), None);
+    }
+
+    /// A PE forwarding proxy re-exports the real library's symbols (forwarded)
+    /// and imports the payload so the loader auto-loads it.
+    #[test]
+    fn pe_forwarding_proxy() {
+        use crate::pe::sections::edata::ExportDef;
+
+        let mut real = PEImageDef::new_dll(ImageFileMachine::Amd64);
+        let code = real
+            .new_section(
+                ".text",
+                SectionFlags::CNT_CODE | SectionFlags::MEM_EXECUTE | SectionFlags::MEM_READ,
+            )
+            .add_data(&[0xC3, 0xC3]) as u32;
+        real.add_export_table(
+            "real.dll",
+            1,
+            &[ExportDef::rva("Foo", code), ExportDef::rva("Bar", code + 1)],
+        )
+        .unwrap();
+        let real_bytes = real.write_file().unwrap();
+
+        let proxy = AnyImage::load(&real_bytes)
+            .unwrap()
+            .forwarding_proxy(&ProxyConfig {
+                module_name: "proxy.dll",
+                forward_to: "real_orig",
+                payload: "stub.dll",
+                payload_symbol: "stub_run",
+                reexport: true,
+            })
+            .unwrap();
+
+        let pe = crate::PEFile::parse(&proxy).unwrap();
+        let imports = pe.read_import_table().unwrap().expect("import table");
+        assert!(imports.entries.0.iter().any(|e| e.dll_name == "stub.dll"));
+
+        let names: Vec<_> = AnyImage::load(&proxy)
+            .unwrap()
+            .exports()
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| e.name)
+            .collect();
+        assert!(names.iter().any(|n| n == "Foo") && names.iter().any(|n| n == "Bar"));
     }
 }

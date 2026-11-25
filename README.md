@@ -46,21 +46,28 @@ std::fs::write("app.patched.exe", image.write_file()?)?;
 alignment below the page size (e.g. crossgen output) keep their file offsets congruent to their
 RVAs so they can still be mapped directly.
 
-`add_export_table` and `add_import_table` build a new `.edata`/`.idata` section and point the
-matching data directory at it. Together they generate a forwarding **proxy DLL**: forward the real
-module's exports (`edata::forward_all_exports`, or `forward_exports` to replace some with local
-code — see the `forward_exports` and `hook_export` examples) and import another module so the
-loader auto-loads it.
+`AnyImage::forwarding_proxy` generates a forwarding **proxy** in one call: it forwards the real
+library's exports to a renamed copy and makes the loader auto-load a payload (e.g. an injector), so
+the payload's init runs when the program loads the proxy in place of the real library.
 
 ```rust
-use pewter::pe::{coff::ImageFileMachine, definition::PEImageDef, sections::edata};
+use pewter::image::{AnyImage, ProxyConfig};
 
-let (base, exports) = edata::forward_all_exports(&real.exports()?, "real_orig");
-let mut dll = PEImageDef::new_dll(ImageFileMachine::Amd64);
-dll.add_export_table("proxy.dll", base, &exports)?;      // forward real.dll's API
-dll.add_import_table(&[("payload.dll", &["init"])])?;    // loader auto-loads payload.dll
-std::fs::write("real.dll", dll.write_file()?)?;
+let real = std::fs::read("dxgi.dll")?;       // rename this to dxgi_orig.dll next to the game
+let proxy = AnyImage::load(&real)?.forwarding_proxy(&ProxyConfig {
+    module_name: "dxgi.dll",
+    forward_to: "dxgi_orig",                 // forwarders point at the renamed real library
+    payload: "payload.dll",                  // the loader auto-loads this
+    payload_symbol: "init",
+    reexport: true,                          // ELF: re-export the real symbols
+})?;
+std::fs::write("dxgi.dll", proxy)?;
 ```
+
+It builds on `edata::forward_all_exports` + `add_export_table` and `add_import_table`, which add a
+new `.edata`/`.idata` section and point the matching data directory at it (use them directly to
+replace some exports with local code — see the `forward_exports`/`hook_export` examples). PE output
+works today; ELF proxy output needs the ELF writer (in progress).
 
 ## ELF
 
