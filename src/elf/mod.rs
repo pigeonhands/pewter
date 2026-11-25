@@ -2,6 +2,7 @@
 
 mod file;
 mod header;
+pub mod image;
 mod reader;
 mod relocations;
 mod sections;
@@ -11,6 +12,7 @@ mod symbols;
 pub(crate) use file::c_str;
 pub use file::ElfFile;
 pub use header::*;
+pub use image::ElfImage;
 pub(crate) use reader::ElfReader;
 pub use relocations::*;
 pub use sections::*;

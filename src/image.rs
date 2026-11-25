@@ -5,21 +5,16 @@
 //! segments. Useful for scanning a mapped image for data structures, such as an
 //! Il2Cpp game's registration tables.
 //!
-//! [`AnyImage::load`] detects the format.
+//! [`AnyImage::load`] detects the format. The format-specific views live with
+//! their formats ([`crate::pe::image`], [`crate::elf::image`]) and are
+//! re-exported here as [`PeImage`] and [`ElfImage`].
 
 use crate::{
-    boxed::Box,
-    elf::{ElfFile, RelocatedPointers, SegmentFlags, SegmentType, SymbolBinding, SymbolType},
-    error::{PewterError, Result},
-    format,
-    pe::{
-        coff::ImageFileMachine,
-        file::definition::PEImageDef,
-        sections::{edata, SectionFlags},
-    },
-    string::String,
+    boxed::Box, elf::ElfFile, error::Result, format, pe::coff::ImageFileMachine, string::String,
     vec::Vec,
 };
+
+pub use crate::{elf::image::ElfImage, pe::image::PeImage};
 
 /// A symbol exported by an image.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,238 +153,6 @@ pub trait LoadedImage {
 pub fn c_str_bytes(data: &[u8]) -> &[u8] {
     let end = data.iter().position(|b| *b == 0).unwrap_or(data.len());
     &data[..end]
-}
-
-/// A loaded ELF image (e.g. a `.so`). Pointers are resolved through the
-/// relocation table, since ELF stores relative relocations rather than absolute
-/// addresses.
-#[cfg_attr(feature = "reflect", derive(facet::Facet))]
-pub struct ElfImage<'a> {
-    elf: ElfFile<'a>,
-    pointers: RelocatedPointers,
-}
-
-impl<'a> ElfImage<'a> {
-    pub fn parse(data: &'a [u8]) -> Result<Self> {
-        let elf = ElfFile::parse(data)?;
-        let pointers = elf.relocated_pointers()?;
-        Ok(Self { elf, pointers })
-    }
-
-    /// The underlying parsed ELF.
-    pub fn elf(&self) -> &ElfFile<'a> {
-        &self.elf
-    }
-
-    /// Build a forwarding proxy `.so` for this image (see [`ProxyConfig`]).
-    ///
-    /// Not implemented yet — pending the ELF writer. Returns an error.
-    pub fn forwarding_proxy(&self, config: &ProxyConfig) -> Result<Vec<u8>> {
-        let _ = config;
-        Err(PewterError::invalid_image_format(
-            "ELF proxy generation is not implemented yet (pending the ELF writer)",
-        ))
-    }
-}
-
-impl LoadedImage for ElfImage<'_> {
-    fn is_64(&self) -> bool {
-        self.elf.is_64()
-    }
-
-    fn bytes(&self, vaddr: u64, len: usize) -> Option<&[u8]> {
-        self.elf.data_at_vaddr(vaddr)?.get(..len)
-    }
-
-    fn c_str(&self, vaddr: u64) -> Option<String> {
-        let data = self.elf.data_at_vaddr(vaddr)?;
-        Some(String::from_utf8_lossy(c_str_bytes(data)).into())
-    }
-
-    fn pointer(&self, vaddr: u64) -> Option<u64> {
-        let value = self.elf.read_pointer(vaddr, &self.pointers)?;
-        Some(if self.is_64() {
-            value
-        } else {
-            value & 0xFFFF_FFFF
-        })
-    }
-
-    fn data_segments(&self) -> Vec<(u64, u64)> {
-        self.elf
-            .program_headers
-            .iter()
-            .filter(|p| {
-                p.segment_type == SegmentType::Load && !p.flags.contains(SegmentFlags::EXECUTE)
-            })
-            .map(|p| (p.vaddr, p.vaddr + p.file_size))
-            .collect()
-    }
-
-    fn exports(&self) -> Result<Vec<Export>> {
-        let mut exports: Vec<Export> = self
-            .elf
-            .symbols()?
-            .into_iter()
-            .filter(|s| {
-                s.dynamic
-                    && s.is_defined()
-                    && !s.name.is_empty()
-                    && matches!(
-                        s.binding(),
-                        Some(SymbolBinding::Global | SymbolBinding::Weak)
-                    )
-                    && matches!(s.symbol_type(), Some(SymbolType::Func | SymbolType::Object))
-            })
-            .map(|s| Export {
-                name: Some(s.name.into()),
-                ordinal: None,
-                location: ExportLocation::Address(s.value),
-            })
-            .collect();
-        exports.sort_by(|a, b| a.name.cmp(&b.name));
-        exports.dedup_by(|a, b| a.name == b.name);
-        Ok(exports)
-    }
-
-    fn machine(&self) -> Option<ImageFileMachine> {
-        ImageFileMachine::from_elf(self.elf.header.machine)
-    }
-}
-
-/// A loaded PE image (e.g. a `.dll`). Pointers stored in a PE hold absolute
-/// virtual addresses at the preferred image base, so no relocation step is
-/// needed: the on-disk values and the addresses computed here share that base.
-#[cfg_attr(feature = "reflect", derive(facet::Facet))]
-pub struct PeImage {
-    pe: PEImageDef,
-    image_base: u64,
-}
-
-impl PeImage {
-    pub fn parse(data: &[u8]) -> Result<Self> {
-        let pe = PEImageDef::parse(data)?;
-        let image_base = pe.optional_header.windows_specific_fields.image_base();
-        Ok(Self { pe, image_base })
-    }
-
-    /// The parsed image.
-    pub fn file(&self) -> &PEImageDef {
-        &self.pe
-    }
-
-    /// The preferred image base.
-    pub fn image_base(&self) -> u64 {
-        self.image_base
-    }
-
-    /// Build a forwarding proxy DLL for this image (see [`ProxyConfig`]): forward
-    /// every export to `forward_to` and import `payload` so the loader loads it.
-    pub fn forwarding_proxy(&self, config: &ProxyConfig) -> Result<Vec<u8>> {
-        let machine = self
-            .machine()
-            .ok_or_else(|| PewterError::invalid_image_format("image has no PE machine type"))?;
-        let exports = self.exports()?;
-        let (ordinal_base, forwarded) = edata::forward_all_exports(&exports, config.forward_to);
-
-        let mut dll = PEImageDef::new_dll(machine);
-        dll.add_export_table(config.module_name, ordinal_base, &forwarded)?;
-        let imports: [(&str, &[&str]); 1] = [(config.payload, &[config.payload_symbol])];
-        dll.add_import_table(&imports)?;
-        dll.write_file()
-    }
-}
-
-impl LoadedImage for PeImage {
-    fn is_64(&self) -> bool {
-        self.pe
-            .optional_header
-            .windows_specific_fields
-            .is_pe32_plus()
-    }
-
-    fn bytes(&self, vaddr: u64, len: usize) -> Option<&[u8]> {
-        let rva = vaddr.checked_sub(self.image_base)?;
-        self.pe.read_at_rva(u32::try_from(rva).ok()?, len)
-    }
-
-    fn c_str(&self, vaddr: u64) -> Option<String> {
-        let rva = u32::try_from(vaddr.checked_sub(self.image_base)?).ok()?;
-        let data = self.pe.data_at_rva(rva)?;
-        Some(String::from_utf8_lossy(c_str_bytes(data)).into())
-    }
-
-    fn pointer(&self, vaddr: u64) -> Option<u64> {
-        let size = self.pointer_size() as usize;
-        let bytes = self.bytes(vaddr, size)?;
-        let mut buf = [0u8; 8];
-        buf[..size].copy_from_slice(bytes);
-        Some(u64::from_le_bytes(buf))
-    }
-
-    fn data_segments(&self) -> Vec<(u64, u64)> {
-        self.pe
-            .sections
-            .iter()
-            .filter(|s| {
-                !s.characteristics.contains(SectionFlags::MEM_EXECUTE)
-                    && !s.characteristics.contains(SectionFlags::CNT_CODE)
-            })
-            .map(|s| {
-                let start = self.image_base + s.virtual_address as u64;
-                (start, start + s.virtual_size() as u64)
-            })
-            .collect()
-    }
-
-    fn exports(&self) -> Result<Vec<Export>> {
-        let Some(table) = self.pe.read_export_table()? else {
-            return Ok(Vec::new());
-        };
-        let dir = self.pe.optional_header.data_directories.export_table;
-        let base = table.export_directory_table.ordinal_base;
-
-        let mut exports = Vec::new();
-        for (i, address) in table.export_address_table.iter().enumerate() {
-            if address.0 == 0 {
-                continue;
-            }
-            let location = if address.is_forwarder(&dir) {
-                let data = self.pe.data_at_rva(address.0).unwrap_or_default();
-                ExportLocation::Forwarder(String::from_utf8_lossy(c_str_bytes(data)).into())
-            } else {
-                ExportLocation::Address(self.image_base + address.0 as u64)
-            };
-            let ordinal = Some(base + i as u32);
-            let mut names = table
-                .export_ordinal_table
-                .iter()
-                .zip(table.export_name_table.iter())
-                .filter(|(o, _)| o.0 as usize == i)
-                .map(|(_, name)| Some(name.clone()))
-                .peekable();
-            if names.peek().is_none() {
-                exports.push(Export {
-                    name: None,
-                    ordinal,
-                    location,
-                });
-                continue;
-            }
-            for name in names {
-                exports.push(Export {
-                    name,
-                    ordinal,
-                    location: location.clone(),
-                });
-            }
-        }
-        Ok(exports)
-    }
-
-    fn machine(&self) -> Option<ImageFileMachine> {
-        Some(self.pe.coff_header.machine)
-    }
 }
 
 /// A PE or ELF image, as detected by [`AnyImage::load`].
@@ -562,7 +325,11 @@ mod tests {
     /// and imports the payload so the loader auto-loads it.
     #[test]
     fn pe_forwarding_proxy() {
-        use crate::pe::sections::edata::ExportDef;
+        use crate::pe::{
+            coff::ImageFileMachine,
+            file::definition::PEImageDef,
+            sections::{edata::ExportDef, SectionFlags},
+        };
 
         let mut real = PEImageDef::new_dll(ImageFileMachine::Amd64);
         let code = real
