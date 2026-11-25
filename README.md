@@ -46,6 +46,22 @@ std::fs::write("app.patched.exe", image.write_file()?)?;
 alignment below the page size (e.g. crossgen output) keep their file offsets congruent to their
 RVAs so they can still be mapped directly.
 
+`add_export_table` and `add_import_table` build a new `.edata`/`.idata` section and point the
+matching data directory at it. Together they generate a forwarding **proxy DLL**: forward the real
+module's exports (`edata::forward_all_exports`, or `forward_exports` to replace some with local
+code — see the `forward_exports` and `hook_export` examples) and import another module so the
+loader auto-loads it.
+
+```rust
+use pewter::pe::{coff::ImageFileMachine, definition::PEImageDef, sections::edata};
+
+let (base, exports) = edata::forward_all_exports(&real.exports()?, "real_orig");
+let mut dll = PEImageDef::new_dll(ImageFileMachine::Amd64);
+dll.add_export_table("proxy.dll", base, &exports)?;      // forward real.dll's API
+dll.add_import_table(&[("payload.dll", &["init"])])?;    // loader auto-loads payload.dll
+std::fs::write("real.dll", dll.write_file()?)?;
+```
+
 ## ELF
 
 `pewter::elf` reads 32 and 64 bit ELF files of either byte order: the header, program headers

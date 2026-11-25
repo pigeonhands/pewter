@@ -6,7 +6,7 @@ use super::{ParseSectionData, Sections};
 use crate::{
     containers::Table,
     error::{PewterError, Result},
-    io::{ReadData, Reader, WriteData},
+    io::{ReadData, Reader, WriteData, Writer},
     pe::{
         coff::CoffFileHeader,
         optional_header::{OptionalHeader, OptionalHeaderMagic},
@@ -253,5 +253,147 @@ impl ImportTableRow {
 impl Default for ImportTableRow {
     fn default() -> Self {
         Self::Ordinal(0)
+    }
+}
+
+/// Builds an import directory starting at `rva` (its own RVA within the image).
+///
+/// Each `(dll, symbols)` becomes one import descriptor whose `symbols` are all
+/// imported by name. `is_pe32_plus` selects 8-byte thunks (otherwise 4). The
+/// returned blob's length is the directory's size. Mirrors
+/// [`super::edata::build_export_data`]; the caller writes it into a section and
+/// points the `import_table` data directory at `rva`.
+pub fn build_import_data(
+    rva: u32,
+    imports: &[(&str, &[&str])],
+    is_pe32_plus: bool,
+) -> Result<Vec<u8>> {
+    const DESCRIPTOR_SIZE: usize = 20;
+    let thunk_size: usize = if is_pe32_plus { 8 } else { 4 };
+
+    for (dll, symbols) in imports {
+        if dll.is_empty() || dll.contains('\0') {
+            return Err(PewterError::invalid_image_format("Invalid import DLL name"));
+        }
+        for symbol in *symbols {
+            if symbol.is_empty() || symbol.contains('\0') {
+                return Err(PewterError::invalid_image_format(
+                    "Invalid import symbol name",
+                ));
+            }
+        }
+    }
+
+    // Section-relative layout: descriptors (one per DLL + a null terminator),
+    // then every DLL's import lookup table, then every DLL's import address
+    // table (identical until bound), then the hint/name entries and DLL names.
+    let ilt_start = (imports.len() + 1) * DESCRIPTOR_SIZE;
+    let mut ilt_offsets = Vec::with_capacity(imports.len());
+    let mut cursor = ilt_start;
+    for (_, symbols) in imports {
+        ilt_offsets.push(cursor);
+        cursor += (symbols.len() + 1) * thunk_size;
+    }
+    let mut iat_offsets = Vec::with_capacity(imports.len());
+    for (_, symbols) in imports {
+        iat_offsets.push(cursor);
+        cursor += (symbols.len() + 1) * thunk_size;
+    }
+    let strings_start = cursor;
+
+    let string_rva = |offset: usize| -> Result<u32> {
+        u32::try_from(offset)
+            .ok()
+            .and_then(|o| rva.checked_add(o))
+            .ok_or_else(|| {
+                PewterError::invalid_image_format("Import table does not fit in the image")
+            })
+    };
+
+    // Hint/name entries (hint u16 = 0, name, NUL, pad to even) then DLL names.
+    let mut strings: Vec<u8> = Vec::new();
+    let mut symbol_rvas: Vec<Vec<u32>> = Vec::with_capacity(imports.len());
+    for (_, symbols) in imports {
+        let mut rvas = Vec::with_capacity(symbols.len());
+        for symbol in *symbols {
+            rvas.push(string_rva(strings_start + strings.len())?);
+            strings.extend_from_slice(&0u16.to_le_bytes());
+            strings.extend_from_slice(symbol.as_bytes());
+            strings.push(0);
+            if !strings.len().is_multiple_of(2) {
+                strings.push(0);
+            }
+        }
+        symbol_rvas.push(rvas);
+    }
+    let mut dll_name_rvas = Vec::with_capacity(imports.len());
+    for (dll, _) in imports {
+        dll_name_rvas.push(string_rva(strings_start + strings.len())?);
+        strings.extend_from_slice(dll.as_bytes());
+        strings.push(0);
+    }
+
+    let mut data: Vec<u8> = Vec::with_capacity(strings_start + strings.len());
+    for i in 0..imports.len() {
+        data.write(&ImportDirectoryTable {
+            import_lookup_table_rva: rva + ilt_offsets[i] as u32,
+            time_date_stamp: 0,
+            fowarder_chain: 0,
+            name_rva: dll_name_rvas[i],
+            import_address_table_rva: rva + iat_offsets[i] as u32,
+        })?;
+    }
+    data.write(&ImportDirectoryTable::default())?;
+
+    // ILTs then IATs: the same by-name thunks (ordinal bit clear = import by name).
+    for _table in 0..2 {
+        for rvas in &symbol_rvas {
+            for &name_rva in rvas {
+                if is_pe32_plus {
+                    data.write(name_rva as u64)?;
+                } else {
+                    data.write(name_rva)?;
+                }
+            }
+            if is_pe32_plus {
+                data.write(0u64)?;
+            } else {
+                data.write(0u32)?;
+            }
+        }
+    }
+
+    data.write_slice(&strings)?;
+    Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::pe::coff::ImageFileMachine;
+    use crate::pe::file::definition::PEImageDef;
+    use crate::pe::sections::idata::ImportTableRow;
+    use crate::PEFile;
+
+    #[test]
+    fn add_import_round_trips() {
+        let mut dll = PEImageDef::new_dll(ImageFileMachine::Amd64);
+        dll.add_import_table(&[("xur_stub.dll", &["xur_stub_run"])])
+            .unwrap();
+        let bytes = dll.write_file().unwrap();
+
+        let pe = PEFile::parse(&bytes).unwrap();
+        let imports = pe.read_import_table().unwrap().expect("import table present");
+        let entry = &imports.entries.0[0];
+        assert_eq!(entry.dll_name, "xur_stub.dll");
+        let names: crate::vec::Vec<&str> = entry
+            .import_lookup_table
+            .0
+            .iter()
+            .filter_map(|r| match r {
+                ImportTableRow::HintName { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names, ["xur_stub_run"]);
     }
 }

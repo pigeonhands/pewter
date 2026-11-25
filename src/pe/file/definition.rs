@@ -16,7 +16,7 @@ use crate::{
         },
         sections::{
             edata::{self, ExportDef, ExportTableDataDirectory},
-            SectionFlags, SectionTableRow, Sections,
+            idata, SectionFlags, SectionTableRow, Sections,
         },
     },
     string::String,
@@ -225,6 +225,27 @@ impl PEImageDef {
         )
         .data = data;
         self.optional_header.data_directories.export_table = ImageDataDirectory {
+            virtual_address: rva,
+            size,
+        };
+        Ok(rva)
+    }
+
+    /// Builds an import directory into a new `.idata` section and points
+    /// `data_directories.import_table` at it. Each `(dll, symbols)` imports those
+    /// symbols by name from `dll`; the loader then loads `dll` as a dependency.
+    /// Returns the directory's RVA.
+    pub fn add_import_table(&mut self, imports: &[(&str, &[&str])]) -> Result<u32> {
+        let rva = self.next_section_rva();
+        let is_pe32_plus = self.optional_header.windows_specific_fields.is_pe32_plus();
+        let data = idata::build_import_data(rva, imports, is_pe32_plus)?;
+        let size = data.len() as u32;
+        self.new_section(
+            ".idata",
+            SectionFlags::CNT_INITIALIZED_DATA | SectionFlags::MEM_READ | SectionFlags::MEM_WRITE,
+        )
+        .data = data;
+        self.optional_header.data_directories.import_table = ImageDataDirectory {
             virtual_address: rva,
             size,
         };
