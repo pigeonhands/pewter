@@ -9,7 +9,7 @@
 
 use super::{
     ElfClass, ElfData, ElfHeader, ElfMachine, ElfType, ElfWriter, ProgramHeader, SectionFlags,
-    SectionHeader, SectionType,
+    SectionHeader, SectionType, SegmentFlags, SegmentType,
 };
 use crate::{error::Result, string::String, vec::Vec};
 
@@ -21,6 +21,24 @@ fn align_up(value: u64, align: u64) -> u64 {
     } else {
         (value + align - 1) & !(align - 1)
     }
+}
+
+/// Dynamic-section tags (`d_tag`) used by the proxy builder.
+mod dt {
+    pub const NULL: u64 = 0;
+    pub const NEEDED: u64 = 1;
+    pub const HASH: u64 = 4;
+    pub const STRTAB: u64 = 5;
+    pub const SYMTAB: u64 = 6;
+    pub const STRSZ: u64 = 10;
+    pub const SYMENT: u64 = 11;
+    pub const SONAME: u64 = 14;
+}
+
+/// Write one `.dynamic` entry: a tag word followed by a value/pointer word.
+fn dyn_entry(w: &mut ElfWriter, tag: u64, value: u64) {
+    w.word(tag);
+    w.word(value);
 }
 
 /// A section to be written: like [`SectionHeader`] but owning its name and data,
@@ -274,6 +292,266 @@ impl ElfImageDef {
 
         Ok(w.data)
     }
+
+    /// Build a minimal, loadable dynamic shared object whose only purpose is to
+    /// pull in other libraries: it declares `soname` and a `DT_NEEDED` for each
+    /// of `needed`, so the loader auto-loads them when this object is loaded.
+    ///
+    /// This is the ELF proxy's backbone. ELF symbol scope is flat, so a program
+    /// linked against the proxy resolves the real library's symbols transitively
+    /// through its `DT_NEEDED` — no per-symbol thunks required. (Thunks that also
+    /// satisfy `dlopen`+`dlsym` on the proxy itself are a later increment.)
+    ///
+    /// The layout maps every allocated section at `vaddr == file offset` (base 0)
+    /// inside one `R+W` `PT_LOAD`, with a `PT_DYNAMIC` over `.dynamic`.
+    pub fn dynamic_proxy(
+        class: ElfClass,
+        machine: ElfMachine,
+        soname: &str,
+        needed: &[&str],
+    ) -> Result<Vec<u8>> {
+        let is_64 = class == ElfClass::Elf64;
+        let little_endian = true;
+        let word = if is_64 { 8u64 } else { 4 };
+        let sym_size = if is_64 { 24u64 } else { 16 };
+
+        // --- vaddr-independent section contents ---
+        // .dynstr: leading NUL, then the soname and each needed name.
+        let mut dynstr = Vec::from([0u8]);
+        let soname_off = dynstr.len() as u64;
+        dynstr.extend_from_slice(soname.as_bytes());
+        dynstr.push(0);
+        let needed_offs: Vec<u64> = needed
+            .iter()
+            .map(|name| {
+                let off = dynstr.len() as u64;
+                dynstr.extend_from_slice(name.as_bytes());
+                dynstr.push(0);
+                off
+            })
+            .collect();
+
+        // .dynsym: just the required index-0 null symbol.
+        let dynsym = Vec::from_iter(core::iter::repeat_n(0u8, sym_size as usize));
+
+        // .hash (SysV): nbucket, nchain, bucket[0], chain[0]. One chain slot to
+        // match the single (null) symbol; both slots point nowhere (0).
+        let mut hash_w = ElfWriter::new(little_endian, is_64);
+        for value in [1u32, 1, 0, 0] {
+            hash_w.u32(value);
+        }
+        let hash = hash_w.data;
+
+        // --- file/virtual layout (file offset == vaddr, base 0) ---
+        let ehsize = ElfHeader::size_for(class) as u64;
+        let phentsize = ProgramHeader::size_for(is_64) as u64;
+        let phnum = 3u64; // PT_LOAD + PT_DYNAMIC + PT_GNU_STACK
+        let phoff = ehsize;
+
+        let mut cursor = ehsize + phnum * phentsize;
+        let hash_off = align_up(cursor, 8);
+        cursor = hash_off + hash.len() as u64;
+        let dynsym_off = align_up(cursor, word);
+        cursor = dynsym_off + dynsym.len() as u64;
+        let dynstr_off = cursor;
+        cursor = dynstr_off + dynstr.len() as u64;
+        let dynamic_off = align_up(cursor, word);
+        let n_entries = 6 + needed.len() as u64 + 1; // fixed six + needed + NULL
+        let dynamic_size = n_entries * 2 * word;
+        let load_size = dynamic_off + dynamic_size;
+
+        // .dynamic, now that the referenced vaddrs are known.
+        let mut dyn_w = ElfWriter::new(little_endian, is_64);
+        dyn_entry(&mut dyn_w, dt::HASH, hash_off);
+        dyn_entry(&mut dyn_w, dt::STRTAB, dynstr_off);
+        dyn_entry(&mut dyn_w, dt::SYMTAB, dynsym_off);
+        dyn_entry(&mut dyn_w, dt::STRSZ, dynstr.len() as u64);
+        dyn_entry(&mut dyn_w, dt::SYMENT, sym_size);
+        dyn_entry(&mut dyn_w, dt::SONAME, soname_off);
+        for &off in &needed_offs {
+            dyn_entry(&mut dyn_w, dt::NEEDED, off);
+        }
+        dyn_entry(&mut dyn_w, dt::NULL, 0);
+        let dynamic = dyn_w.data;
+        debug_assert_eq!(dynamic.len() as u64, dynamic_size);
+
+        // .shstrtab lives after the loadable region (it is not allocated).
+        let names = [".hash", ".dynsym", ".dynstr", ".dynamic", ".shstrtab"];
+        let mut shstrtab = Vec::from([0u8]);
+        let mut name_offs = Vec::new();
+        for name in names {
+            name_offs.push(shstrtab.len() as u32);
+            shstrtab.extend_from_slice(name.as_bytes());
+            shstrtab.push(0);
+        }
+        let shstrtab_off = load_size;
+        let shoff = align_up(shstrtab_off + shstrtab.len() as u64, word);
+
+        // Section-header table: NULL, .hash, .dynsym, .dynstr, .dynamic, .shstrtab.
+        let shnum = 6u16;
+        let shstrndx = 5u16;
+        // Section indices referenced by sh_link fields.
+        let (dynsym_idx, dynstr_idx) = (2u32, 3u32);
+
+        let header = ElfHeader {
+            class,
+            byte_order: ElfData::Little,
+            os_abi: 0,
+            abi_version: 0,
+            file_type: ElfType::Dyn,
+            machine,
+            version: 1,
+            entry: 0,
+            program_header_offset: phoff,
+            section_header_offset: shoff,
+            flags: 0,
+            header_size: ehsize as u16,
+            program_header_entry_size: phentsize as u16,
+            program_header_count: phnum as u16,
+            section_header_entry_size: SectionHeader::size_for(is_64),
+            section_header_count: shnum,
+            section_name_index: shstrndx,
+        };
+
+        let rw = SegmentFlags::READ | SegmentFlags::WRITE;
+        let load = ProgramHeader {
+            segment_type: SegmentType::Load,
+            flags: rw,
+            offset: 0,
+            vaddr: 0,
+            paddr: 0,
+            file_size: load_size,
+            memory_size: load_size,
+            align: 0x1000,
+        };
+        let dynamic_ph = ProgramHeader {
+            segment_type: SegmentType::Dynamic,
+            flags: rw,
+            offset: dynamic_off,
+            vaddr: dynamic_off,
+            paddr: dynamic_off,
+            file_size: dynamic_size,
+            memory_size: dynamic_size,
+            align: word,
+        };
+        // Marks the stack non-executable; without it the loader assumes an
+        // executable stack is required and modern kernels reject the load.
+        let gnu_stack = ProgramHeader {
+            segment_type: SegmentType::GnuStack,
+            flags: rw,
+            offset: 0,
+            vaddr: 0,
+            paddr: 0,
+            file_size: 0,
+            memory_size: 0,
+            align: 0,
+        };
+
+        let mut w = ElfWriter::new(little_endian, is_64);
+        header.write(&mut w);
+        load.write(&mut w);
+        dynamic_ph.write(&mut w);
+        gnu_stack.write(&mut w);
+
+        w.pad_to(hash_off as usize);
+        w.bytes(&hash);
+        w.pad_to(dynsym_off as usize);
+        w.bytes(&dynsym);
+        w.pad_to(dynstr_off as usize);
+        w.bytes(&dynstr);
+        w.pad_to(dynamic_off as usize);
+        w.bytes(&dynamic);
+        w.pad_to(shstrtab_off as usize);
+        w.bytes(&shstrtab);
+
+        w.pad_to(shoff as usize);
+        // Index 0: SHT_NULL.
+        SectionHeader {
+            name: 0,
+            section_type: SectionType::Null,
+            flags: SectionFlags::empty(),
+            addr: 0,
+            offset: 0,
+            size: 0,
+            link: 0,
+            info: 0,
+            addr_align: 0,
+            entry_size: 0,
+        }
+        .write(&mut w);
+        // .hash → links .dynsym.
+        SectionHeader {
+            name: name_offs[0],
+            section_type: SectionType::Hash,
+            flags: SectionFlags::ALLOC,
+            addr: hash_off,
+            offset: hash_off,
+            size: hash.len() as u64,
+            link: dynsym_idx,
+            info: 0,
+            addr_align: 4,
+            entry_size: 4,
+        }
+        .write(&mut w);
+        // .dynsym → links .dynstr; info = index of first global (1, past the null).
+        SectionHeader {
+            name: name_offs[1],
+            section_type: SectionType::DynSym,
+            flags: SectionFlags::ALLOC,
+            addr: dynsym_off,
+            offset: dynsym_off,
+            size: dynsym.len() as u64,
+            link: dynstr_idx,
+            info: 1,
+            addr_align: word,
+            entry_size: sym_size,
+        }
+        .write(&mut w);
+        // .dynstr.
+        SectionHeader {
+            name: name_offs[2],
+            section_type: SectionType::StrTab,
+            flags: SectionFlags::ALLOC,
+            addr: dynstr_off,
+            offset: dynstr_off,
+            size: dynstr.len() as u64,
+            link: 0,
+            info: 0,
+            addr_align: 1,
+            entry_size: 0,
+        }
+        .write(&mut w);
+        // .dynamic → links .dynstr (its strings).
+        SectionHeader {
+            name: name_offs[3],
+            section_type: SectionType::Dynamic,
+            flags: SectionFlags::ALLOC | SectionFlags::WRITE,
+            addr: dynamic_off,
+            offset: dynamic_off,
+            size: dynamic_size,
+            link: dynstr_idx,
+            info: 0,
+            addr_align: word,
+            entry_size: 2 * word,
+        }
+        .write(&mut w);
+        // .shstrtab.
+        SectionHeader {
+            name: name_offs[4],
+            section_type: SectionType::StrTab,
+            flags: SectionFlags::empty(),
+            addr: 0,
+            offset: shstrtab_off,
+            size: shstrtab.len() as u64,
+            link: 0,
+            info: 0,
+            addr_align: 1,
+            entry_size: 0,
+        }
+        .write(&mut w);
+
+        Ok(w.data)
+    }
 }
 
 #[cfg(test)]
@@ -317,6 +595,55 @@ mod tests {
         // The index-0 section is the SHT_NULL entry with an empty name.
         assert_eq!(elf.sections[0].header.section_type, SectionType::Null);
         assert_eq!(elf.sections[0].name, "");
+    }
+
+    /// A dynamic proxy re-parses: it is an `ET_DYN` with a `PT_LOAD` and a
+    /// `PT_DYNAMIC`, declares its soname, and `DT_NEEDED`s each dependency.
+    #[test]
+    fn dynamic_proxy_declares_needed() {
+        use crate::elf::{SegmentType, SymbolType};
+
+        let bytes = ElfImageDef::dynamic_proxy(
+            ElfClass::Elf64,
+            ElfMachine::X86_64,
+            "libproxy.so",
+            &["libreal_orig.so", "libxur_stub.so"],
+        )
+        .unwrap();
+        let elf = ElfFile::parse(&bytes).unwrap();
+
+        assert_eq!(elf.header.file_type, ElfType::Dyn);
+        assert!(elf
+            .program_headers
+            .iter()
+            .any(|p| p.segment_type == SegmentType::Load));
+        assert!(elf
+            .program_headers
+            .iter()
+            .any(|p| p.segment_type == SegmentType::Dynamic));
+
+        // The dependency names live in .dynstr.
+        let dynstr = elf.section_by_name(".dynstr").expect(".dynstr").data;
+        for name in ["libproxy.so", "libreal_orig.so", "libxur_stub.so"] {
+            assert!(
+                dynstr.windows(name.len()).any(|w| w == name.as_bytes()),
+                "{name} missing from .dynstr"
+            );
+        }
+
+        // .dynamic parses: each entry is two 8-byte words (tag, value); count the
+        // DT_NEEDED (tag 1) entries and confirm two.
+        let dynamic = elf.section_by_name(".dynamic").expect(".dynamic").data;
+        let needed = (0..dynamic.len())
+            .step_by(16)
+            .filter(|&i| u64::from_le_bytes(dynamic[i..i + 8].try_into().unwrap()) == 1)
+            .count();
+        assert_eq!(needed, 2, "two DT_NEEDED entries");
+
+        // The symbol table holds exactly the index-0 null symbol.
+        let symbols = elf.symbols().unwrap();
+        assert_eq!(symbols.len(), 1);
+        assert_eq!(symbols[0].symbol_type(), Some(SymbolType::NoType));
     }
 
     /// Writing is class/endian-aware: a 32-bit object re-parses as 32-bit with a

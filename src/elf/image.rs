@@ -1,8 +1,10 @@
 //! A loaded ELF image view ([`ElfImage`]) — the ELF side of [`crate::image`].
 
-use super::{ElfFile, RelocatedPointers, SegmentFlags, SegmentType, SymbolBinding, SymbolType};
+use super::{
+    ElfFile, ElfImageDef, RelocatedPointers, SegmentFlags, SegmentType, SymbolBinding, SymbolType,
+};
 use crate::{
-    error::{PewterError, Result},
+    error::Result,
     image::{c_str_bytes, Export, ExportLocation, LoadedImage, ProxyConfig},
     pe::coff::ImageFileMachine,
     string::String,
@@ -32,12 +34,20 @@ impl<'a> ElfImage<'a> {
 
     /// Build a forwarding proxy `.so` for this image (see [`ProxyConfig`]).
     ///
-    /// Not implemented yet — pending the ELF writer. Returns an error.
+    /// ELF symbol scope is flat, so a `DT_NEEDED` on the renamed real library
+    /// (`forward_to`) brings its symbols into scope for anything linked against
+    /// this proxy — the proxy both auto-loads the `payload` and keeps a linked
+    /// program working, with no per-symbol thunks. (`config.reexport`, i.e.
+    /// `.dynsym` thunks that also satisfy `dlopen`+`dlsym` on the proxy itself,
+    /// is a follow-up — see [`ElfImageDef::dynamic_proxy`].)
     pub fn forwarding_proxy(&self, config: &ProxyConfig) -> Result<Vec<u8>> {
-        let _ = config;
-        Err(PewterError::invalid_image_format(
-            "ELF proxy generation is not implemented yet (pending the ELF writer)",
-        ))
+        let header = &self.elf.header;
+        ElfImageDef::dynamic_proxy(
+            header.class,
+            header.machine,
+            config.module_name,
+            &[config.forward_to, config.payload],
+        )
     }
 }
 
