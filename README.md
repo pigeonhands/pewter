@@ -20,7 +20,7 @@ pewter
 
 
 -----
-A library for reading and writing PE files, and reading ELF files.
+A library for reading and writing PE files, reading ELF files, and generating ELF shared objects.
 
 The documentation for this code is directly from [Microsofts pe-format documentation](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format).
 ## Writing
@@ -66,8 +66,10 @@ std::fs::write("dxgi.dll", proxy)?;
 
 It builds on `edata::forward_all_exports` + `add_export_table` and `add_import_table`, which add a
 new `.edata`/`.idata` section and point the matching data directory at it (use them directly to
-replace some exports with local code — see the `forward_exports`/`hook_export` examples). PE output
-works today; ELF proxy output needs the ELF writer (in progress).
+replace some exports with local code — see the `forward_exports`/`hook_export` examples). PE and
+ELF are both supported: a PE proxy forwards the exports and imports the payload, while an ELF proxy
+is a `DT_NEEDED` shared object (ELF symbol scope is flat, so a program linked against it resolves
+the real library's symbols transitively — no per-symbol thunks).
 
 ## ELF
 
@@ -89,7 +91,28 @@ let target = elf.read_pointer(0x1234, &pointers);
 ```
 
 Virtual addresses are mapped to file offsets through the `PT_LOAD` segments
-(`vaddr_to_offset` / `offset_to_vaddr`). Writing ELF files isn't supported.
+(`vaddr_to_offset` / `offset_to_vaddr`).
+
+`ElfImageDef` writes ELF shared objects. `new_shared` + `add_section` build a fresh `ET_DYN`, and
+`write_file` lays out the section file offsets, synthesises `.shstrtab`, and emits the header,
+section data and section-header table (`ElfHeader`/`ProgramHeader`/`SectionHeader` gained `write`
+beside `read`, via a class/endian-aware `ElfWriter`). `ElfImageDef::dynamic_proxy` builds a minimal,
+loadable `DT_NEEDED` proxy — a soname plus a dependency per `needed` — in one pass:
+
+```rust
+use pewter::elf::{ElfClass, ElfImageDef, ElfMachine};
+
+let proxy = ElfImageDef::dynamic_proxy(
+    ElfClass::Elf64,
+    ElfMachine::X86_64,
+    "libfoo.so.1",                               // the proxy's own soname
+    &["libfoo_orig.so.1", "libpayload.so"],      // DT_NEEDED: renamed real lib + payload
+)?;
+std::fs::write("libfoo.so.1", proxy)?;
+```
+
+Full round-trip rewriting of an arbitrary existing ELF, symbol versioning (`.gnu.version*`), and
+`.dynsym` re-export thunks (for `dlopen`+`dlsym` on the proxy itself) aren't implemented yet.
 
 ## Tests
 
