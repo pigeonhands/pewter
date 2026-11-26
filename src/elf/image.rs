@@ -38,10 +38,12 @@ pub struct ElfImage<'a> {
     /// Sections to append at [`write_file`](Self::write_file), recorded by
     /// [`add_section`](Self::add_section).
     new_sections: Vec<SectionDef>,
-    /// If set, point the `.dynamic` section's `sh_link` at this section index at
-    /// [`write_file`](Self::write_file) — used by [`add_needed`](Self::add_needed)
-    /// after it relocates `.dynstr`, so static tools follow the new table too.
-    relink_dynamic_strtab: Option<u32>,
+    /// If set, repoint every section whose `sh_link` is `.0` (the old `.dynstr`
+    /// index) to `.1` (the relocated `.dynstr`) at [`write_file`](Self::write_file).
+    /// Used by [`add_needed`](Self::add_needed): `.dynsym`, `.dynamic` and
+    /// `.gnu.version*` all link to `.dynstr`, and static tools (`readelf`) resolve
+    /// strings through those links, so they must follow the new table too.
+    relink_strtab: Option<(u32, u32)>,
 }
 
 impl<'a> ElfImage<'a> {
@@ -53,7 +55,7 @@ impl<'a> ElfImage<'a> {
             pointers,
             patches: Vec::new(),
             new_sections: Vec::new(),
-            relink_dynamic_strtab: None,
+            relink_strtab: None,
         })
     }
 
@@ -257,6 +259,10 @@ impl<'a> ElfImage<'a> {
             ));
         }
 
+        // The original string table's vaddr, so we can find which section index
+        // the other sections currently link to.
+        let old_strtab_vaddr = read_word(&dyn_data, strtab * entsize + word);
+
         // Append the enlarged .dynstr as a new loadable section and learn its vaddr.
         let dynstr_vaddr = self.add_raw_section(
             ".dynstr",
@@ -264,10 +270,16 @@ impl<'a> ElfImage<'a> {
             SectionFlags::ALLOC,
             new_dynstr,
         )?;
-        // Point .dynamic's sh_link at the new .dynstr (its final section index) so
-        // static tools resolve the new names, matching the repointed DT_STRTAB.
-        self.relink_dynamic_strtab =
-            Some((self.elf.sections.len() + self.new_sections.len() - 1) as u32);
+
+        // Repoint every section whose sh_link was the old .dynstr (.dynsym,
+        // .dynamic, .gnu.version*) at the relocated one, so static tools resolve
+        // the new names too (the loader already follows the repointed DT_STRTAB).
+        let new_dynstr_index = (self.elf.sections.len() + self.new_sections.len() - 1) as u32;
+        if let Some(old) = self.elf.sections.iter().position(|s| {
+            s.header.section_type == SectionType::StrTab && s.header.addr == old_strtab_vaddr
+        }) {
+            self.relink_strtab = Some((old as u32, new_dynstr_index));
+        }
 
         // Patch .dynamic in place: repoint the string table, then overwrite the
         // DT_NULL terminator with the new DT_NEEDED (the slot after it stays NULL).
@@ -378,12 +390,24 @@ impl<'a> ElfImage<'a> {
         }
 
         // Rebuild .shstrtab with every section name (existing, then new). The
-        // original .shstrtab section is repointed to this fresh table.
+        // original .shstrtab section is repointed to this fresh table. When a
+        // string table was relocated (add_needed), the dead original is renamed
+        // so the new one is the sole `.dynstr` — tools that find it by name (e.g.
+        // readelf) then read the new, complete table.
+        let renamed_strtab = self.relink_strtab.map(|(old, _)| old as usize);
         let mut shstrtab = Vec::from([0u8]);
         let existing_names: Vec<u32> = elf
             .sections
             .iter()
-            .map(|s| intern(&mut shstrtab, s.name))
+            .enumerate()
+            .map(|(i, s)| {
+                let name = if Some(i) == renamed_strtab {
+                    ".dynstr.orig"
+                } else {
+                    s.name
+                };
+                intern(&mut shstrtab, name)
+            })
             .collect();
         let new_names: Vec<u32> = self
             .new_sections
@@ -410,13 +434,11 @@ impl<'a> ElfImage<'a> {
         }
         headers.extend(new_headers);
 
-        // Repoint .dynamic's sh_link at a relocated .dynstr, if add_needed asked.
-        if let Some(link) = self.relink_dynamic_strtab {
-            for h in headers
-                .iter_mut()
-                .filter(|h| h.section_type == SectionType::Dynamic)
-            {
-                h.link = link;
+        // Repoint every section that linked to the old .dynstr (.dynsym,
+        // .dynamic, .gnu.version*) at the relocated one, if add_needed asked.
+        if let Some((old, new)) = self.relink_strtab {
+            for h in headers.iter_mut().filter(|h| h.link == old) {
+                h.link = new;
             }
         }
 
