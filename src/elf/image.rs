@@ -1,16 +1,20 @@
 //! A loaded ELF image view ([`ElfImage`]) — the ELF side of [`crate::image`].
 
 use super::{
-    ElfData, ElfFile, ElfImageDef, ElfWriter, RelocatedPointers, SectionDef, SectionFlags,
-    SectionHeader, SectionType, SegmentFlags, SegmentType, SymbolBinding, SymbolType,
+    ElfData, ElfFile, ElfImageDef, ElfWriter, ProgramHeader, RelocatedPointers, SectionDef,
+    SectionFlags, SectionHeader, SectionType, SegmentFlags, SegmentType, SymbolBinding, SymbolType,
 };
 use crate::{
     error::{PewterError, Result},
-    image::{c_str_bytes, Export, ExportLocation, LoadedImage, ProxyConfig},
+    image::{c_str_bytes, Export, ExportLocation, LoadedImage, ProxyConfig, SectionPermissions},
     pe::coff::ImageFileMachine,
     string::String,
     vec::Vec,
 };
+
+/// Page size used to align appended loadable segments (so each `PT_LOAD` keeps
+/// `p_offset ≡ p_vaddr` modulo the alignment).
+const PAGE_SIZE: u64 = 0x1000;
 
 /// Round `value` up to the next multiple of `align` (a power of two).
 fn align_up(value: u64, align: u64) -> u64 {
@@ -76,39 +80,75 @@ impl<'a> ElfImage<'a> {
         Ok(())
     }
 
-    /// Append a section to the image, returning its virtual address (`0` for a
-    /// non-`ALLOC` section). [`write_file`](Self::write_file) appends the section
-    /// data and a rebuilt section table *after* the original content, so the
-    /// loaded image (the `PT_LOAD` segments) is preserved byte-for-byte.
-    ///
-    /// Only non-`ALLOC` sections are supported for now (metadata, notes, embedded
-    /// data). A loadable (`ALLOC`) section additionally needs a new `PT_LOAD`,
-    /// which isn't built yet — construct a fresh image with [`ElfImageDef`] for
-    /// that.
+    /// Append a readable, loaded section, returning its virtual address — the
+    /// format-neutral form, matching [`PeImage::add_section`](crate::pe::image::PeImage::add_section)
+    /// and [`AnyImage::add_section`]. For an ELF-specific section (a non-`ALLOC`
+    /// note, a custom [`SectionType`], explicit `link`/`info`) use
+    /// [`add_raw_section`](Self::add_raw_section).
     pub fn add_section(
+        &mut self,
+        name: &str,
+        data: &[u8],
+        perms: SectionPermissions,
+    ) -> Result<u64> {
+        let mut flags = SectionFlags::ALLOC;
+        match perms {
+            SectionPermissions::ReadOnly => {}
+            SectionPermissions::ReadWrite => flags |= SectionFlags::WRITE,
+            SectionPermissions::ReadExecute => flags |= SectionFlags::EXECINSTR,
+        }
+        self.add_raw_section(name, SectionType::ProgBits, flags, data.to_vec())
+    }
+
+    /// Append a section with full control over its [`SectionType`] and raw
+    /// [`SectionFlags`], returning its virtual address (`0` for a non-`ALLOC`
+    /// section). [`write_file`](Self::write_file) appends the section *after* the
+    /// original content, so the original loaded image is preserved.
+    ///
+    /// A non-`ALLOC` section (metadata, notes, embedded data) is just appended.
+    /// A loadable (`ALLOC`) section is also given a fresh page-aligned virtual
+    /// address past everything mapped and a new `PT_LOAD` at `write_file`, so it
+    /// is mapped when the file loads — the ELF counterpart of PE's `new_section`.
+    pub fn add_raw_section(
         &mut self,
         name: &str,
         section_type: SectionType,
         flags: SectionFlags,
         data: Vec<u8>,
     ) -> Result<u64> {
-        if flags.contains(SectionFlags::ALLOC) {
-            return Err(PewterError::invalid_image_format(
-                "adding a loadable (ALLOC) section to an existing ELF isn't supported yet",
-            ));
-        }
+        let (addr, addr_align) = if flags.contains(SectionFlags::ALLOC) {
+            // A page-aligned vaddr past every existing and already-added mapping.
+            let existing = self
+                .elf
+                .program_headers
+                .iter()
+                .filter(|p| p.segment_type == SegmentType::Load)
+                .map(|p| p.vaddr + p.memory_size)
+                .max()
+                .unwrap_or(0);
+            let pending = self
+                .new_sections
+                .iter()
+                .filter(|s| s.flags.contains(SectionFlags::ALLOC))
+                .map(|s| s.addr + s.data.len() as u64)
+                .max()
+                .unwrap_or(0);
+            (align_up(existing.max(pending), PAGE_SIZE), PAGE_SIZE)
+        } else {
+            (0, 1)
+        };
         self.new_sections.push(SectionDef {
             name: name.into(),
             section_type,
             flags,
-            addr: 0,
+            addr,
             data,
             link: 0,
             info: 0,
-            addr_align: 1,
+            addr_align,
             entry_size: 0,
         });
-        Ok(0)
+        Ok(addr)
     }
 
     /// Serialize back to bytes, applying any [`write_at_vaddr`](Self::write_at_vaddr)
@@ -135,10 +175,11 @@ impl<'a> ElfImage<'a> {
         Ok(bytes)
     }
 
-    /// Append `new_sections` to `buf` (the patched source): the section data goes
-    /// after the original content, `.shstrtab` is rebuilt to hold every name, and
-    /// the section-header table is relocated to the end. The original program
-    /// headers and loaded segments are untouched, so the file still loads.
+    /// Append `new_sections` to `buf` (the patched source): section data goes
+    /// after the original content, each `ALLOC` section gets a new `PT_LOAD`,
+    /// `.shstrtab` is rebuilt, and the program- and section-header tables are
+    /// relocated to the end. The original program headers and loaded segments are
+    /// untouched, so the file still loads.
     fn append_sections(&self, mut buf: Vec<u8>) -> Result<Vec<u8>> {
         /// Intern a section name into the string table, returning its offset
         /// (`0` for the empty name, which the table opens with).
@@ -158,13 +199,35 @@ impl<'a> ElfImage<'a> {
         let little_endian = header.byte_order == ElfData::Little;
         let word = if is_64 { 8 } else { 4 };
 
-        // Append each new section's bytes after the existing content.
+        // Append each new section's bytes after the existing content. An ALLOC
+        // section is page-aligned in the file (so p_offset ≡ p_vaddr) and gets a
+        // PT_LOAD at the virtual address assigned in add_section.
         let mut new_headers: Vec<SectionHeader> = Vec::with_capacity(self.new_sections.len());
+        let mut new_loads: Vec<ProgramHeader> = Vec::new();
         for section in &self.new_sections {
             let align = section.addr_align.max(1);
             let offset = align_up(buf.len() as u64, align);
             buf.resize(offset as usize, 0);
             buf.extend_from_slice(&section.data);
+            if section.flags.contains(SectionFlags::ALLOC) {
+                let mut flags = SegmentFlags::READ;
+                if section.flags.contains(SectionFlags::WRITE) {
+                    flags |= SegmentFlags::WRITE;
+                }
+                if section.flags.contains(SectionFlags::EXECINSTR) {
+                    flags |= SegmentFlags::EXECUTE;
+                }
+                new_loads.push(ProgramHeader {
+                    segment_type: SegmentType::Load,
+                    flags,
+                    offset,
+                    vaddr: section.addr,
+                    paddr: section.addr,
+                    file_size: section.data.len() as u64,
+                    memory_size: section.data.len() as u64,
+                    align: PAGE_SIZE,
+                });
+            }
             new_headers.push(SectionHeader {
                 name: 0,
                 section_type: section.section_type,
@@ -212,6 +275,58 @@ impl<'a> ElfImage<'a> {
         }
         headers.extend(new_headers);
 
+        // If any loadable sections were added, relocate and grow the program-
+        // header table (it can't grow in place without shifting mapped content).
+        // The new table holds the originals plus a PT_LOAD per added section and a
+        // final read-only PT_LOAD that maps the table itself.
+        let (phoff, phnum) = if new_loads.is_empty() {
+            (header.program_header_offset, header.program_header_count)
+        } else {
+            let phentsize = ProgramHeader::size_for(is_64) as u64;
+            let count = header.program_header_count as u64 + new_loads.len() as u64 + 1;
+            let phdr_size = count * phentsize;
+            let phdr_offset = align_up(buf.len() as u64, PAGE_SIZE);
+            let vmax = new_loads
+                .iter()
+                .map(|p| p.vaddr + p.memory_size)
+                .max()
+                .unwrap_or(0);
+            let phdr_vaddr = align_up(vmax, PAGE_SIZE);
+            let phdr_load = ProgramHeader {
+                segment_type: SegmentType::Load,
+                flags: SegmentFlags::READ,
+                offset: phdr_offset,
+                vaddr: phdr_vaddr,
+                paddr: phdr_vaddr,
+                file_size: phdr_size,
+                memory_size: phdr_size,
+                align: PAGE_SIZE,
+            };
+
+            let mut phdrs: Vec<ProgramHeader> = elf.program_headers.clone();
+            // A PT_PHDR, if present, must point at the relocated table.
+            for p in phdrs
+                .iter_mut()
+                .filter(|p| p.segment_type == SegmentType::Phdr)
+            {
+                p.offset = phdr_offset;
+                p.vaddr = phdr_vaddr;
+                p.paddr = phdr_vaddr;
+                p.file_size = phdr_size;
+                p.memory_size = phdr_size;
+            }
+            phdrs.extend(new_loads);
+            phdrs.push(phdr_load);
+
+            buf.resize(phdr_offset as usize, 0);
+            let mut pw = ElfWriter::new(little_endian, is_64);
+            for p in &phdrs {
+                p.write(&mut pw);
+            }
+            buf.extend_from_slice(&pw.data);
+            (phdr_offset, phdrs.len() as u16)
+        };
+
         // Write the section-header table at the word-aligned end of the file.
         let shoff = align_up(buf.len() as u64, word);
         buf.resize(shoff as usize, 0);
@@ -221,9 +336,11 @@ impl<'a> ElfImage<'a> {
         }
         buf.extend_from_slice(&table.data);
 
-        // Rewrite the ELF header with the relocated table's offset and new count;
-        // everything else (e_phoff, entry, flags, ...) is preserved.
+        // Rewrite the ELF header with the relocated table locations and counts;
+        // everything else (entry, flags, ...) is preserved.
         let mut new_header = *header;
+        new_header.program_header_offset = phoff;
+        new_header.program_header_count = phnum;
         new_header.section_header_offset = shoff;
         new_header.section_header_count = headers.len() as u16;
         let mut head = ElfWriter::new(little_endian, is_64);

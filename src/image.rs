@@ -70,6 +70,21 @@ pub struct ProxyConfig<'a> {
     pub reexport: bool,
 }
 
+/// Format-neutral access for a section added with [`AnyImage::add_section`]. Maps
+/// to PE section characteristics and ELF section flags; the section is always
+/// readable and loaded (mapped). For finer control (ELF non-`ALLOC` sections,
+/// custom types) use [`ElfImage::add_raw_section`](crate::elf::ElfImage::add_raw_section)
+/// or [`PeImage::file_mut`](crate::pe::image::PeImage::file_mut).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectionPermissions {
+    /// Read-only data.
+    ReadOnly,
+    /// Readable, writable data.
+    ReadWrite,
+    /// Readable, executable code.
+    ReadExecute,
+}
+
 /// Reads a loaded binary by virtual address, as it will be after relocation.
 pub trait LoadedImage {
     /// Whether pointers are 64-bit.
@@ -216,11 +231,26 @@ impl<'a> AnyImage<'a> {
         }
     }
 
+    /// Append a new section with the given data and access, returning its virtual
+    /// address — for either format. Maps to PE section characteristics or ELF
+    /// `ALLOC` flags; the section is readable and loaded. For finer control use
+    /// the typed [`as_pe_mut`](Self::as_pe_mut) / [`as_elf_mut`](Self::as_elf_mut).
+    pub fn add_section(
+        &mut self,
+        name: &str,
+        data: &[u8],
+        perms: SectionPermissions,
+    ) -> Result<u64> {
+        match self {
+            Self::Pe(image) => image.add_section(name, data, perms),
+            Self::Elf(image) => image.add_section(name, data, perms),
+        }
+    }
+
     /// Overwrite the bytes at virtual address `vaddr`, for either format — the
     /// format-agnostic way to patch a loaded image before [`write_file`](Self::write_file).
-    /// Patches in place; adding or resizing sections is PE-only (through
-    /// [`as_pe_mut`](Self::as_pe_mut)). Fails if `vaddr` is unmapped or the write
-    /// would overflow the file.
+    /// Patches in place; adding a section is [`add_section`](Self::add_section).
+    /// Fails if `vaddr` is unmapped or the write would overflow the file.
     pub fn write_at_vaddr(&mut self, vaddr: u64, data: &[u8]) -> Result<()> {
         match self {
             Self::Pe(image) => image.write_at_vaddr(vaddr, data),
@@ -538,19 +568,22 @@ mod tests {
         image
             .as_elf_mut()
             .unwrap()
-            .add_section(
-                ".note.xur",
+            .add_raw_section(
+                ".note.extra",
                 SectionType::Note,
                 SectionFlags::empty(),
-                Vec::from(*b"xur was here"),
+                Vec::from(*b"embedded data"),
             )
             .unwrap();
         let out = image.write_file().unwrap();
 
         let edited = ElfFile::parse(&out).unwrap();
         assert_eq!(
-            edited.section_by_name(".note.xur").expect(".note.xur").data,
-            b"xur was here"
+            edited
+                .section_by_name(".note.extra")
+                .expect(".note.extra")
+                .data,
+            b"embedded data"
         );
         // Original sections survive the rebuild of the section table and .shstrtab.
         assert!(edited.section_by_name(".dynstr").is_some());
@@ -576,17 +609,72 @@ mod tests {
             }
             assert_eq!(a, b, "PT_LOAD bytes at {start:#x} changed");
         }
+    }
 
-        // Loadable (ALLOC) sections are refused for now, not silently broken.
-        assert!(image
-            .as_elf_mut()
-            .unwrap()
+    /// Add a loadable (ALLOC) section to an existing ELF: it gets a fresh vaddr
+    /// and a new PT_LOAD covering it, and the program-header table grows.
+    #[test]
+    fn add_alloc_section_to_existing_elf() {
+        use crate::elf::{ElfClass, ElfFile, ElfImageDef, ElfMachine, SegmentFlags, SegmentType};
+
+        let orig = ElfImageDef::dynamic_proxy(
+            ElfClass::Elf64,
+            ElfMachine::X86_64,
+            "libcode.so",
+            &["libc.so.6"],
+        )
+        .unwrap();
+        let original_phnum = ElfFile::parse(&orig).unwrap().program_headers.len();
+
+        // The format-neutral AnyImage::add_section, exercising the ELF ALLOC path.
+        let mut image = AnyImage::load(&orig).unwrap();
+        let vaddr = image
             .add_section(
-                ".bad",
-                SectionType::ProgBits,
-                SectionFlags::ALLOC,
-                Vec::new()
+                ".text.extra",
+                &[0x90, 0xC3],
+                SectionPermissions::ReadExecute,
             )
-            .is_err());
+            .unwrap();
+        assert_ne!(vaddr, 0, "an ALLOC section gets a real vaddr");
+        let out = image.write_file().unwrap();
+
+        let edited = ElfFile::parse(&out).unwrap();
+        let section = edited.section_by_name(".text.extra").expect(".text.extra");
+        assert_eq!(section.header.addr, vaddr);
+        assert_eq!(section.data, &[0x90, 0xC3]);
+
+        // The program-header table grew, and a PT_LOAD maps the section's bytes.
+        assert!(edited.program_headers.len() > original_phnum);
+        assert!(edited
+            .program_headers
+            .iter()
+            .any(|p| p.segment_type == SegmentType::Load
+                && p.vaddr == vaddr
+                && p.file_size == 2
+                && p.flags.contains(SegmentFlags::EXECUTE)));
+        // The section's bytes are reachable by virtual address.
+        assert_eq!(
+            edited.data_at_vaddr(vaddr).and_then(|d| d.get(..2)),
+            Some(&[0x90, 0xC3][..])
+        );
+    }
+
+    /// The same format-neutral `AnyImage::add_section` on a PE: the section's
+    /// bytes are reachable at the returned vaddr after a round-trip.
+    #[test]
+    fn add_section_to_pe_via_any_image() {
+        use crate::pe::file::definition::PEImageDef;
+
+        let base = PEImageDef::new_dll(ImageFileMachine::Amd64)
+            .write_file()
+            .unwrap();
+        let mut image = AnyImage::load(&base).unwrap();
+        let vaddr = image
+            .add_section(".extra", b"hello", SectionPermissions::ReadWrite)
+            .unwrap();
+        let out = image.write_file().unwrap();
+
+        let reloaded = AnyImage::load(&out).unwrap();
+        assert_eq!(reloaded.bytes(vaddr, 5), Some(&b"hello"[..]));
     }
 }

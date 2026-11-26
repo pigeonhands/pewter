@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     error::{PewterError, Result},
-    image::{c_str_bytes, Export, ExportLocation, LoadedImage, ProxyConfig},
+    image::{c_str_bytes, Export, ExportLocation, LoadedImage, ProxyConfig, SectionPermissions},
     string::String,
     vec::Vec,
 };
@@ -43,6 +43,35 @@ impl PeImage {
     /// The preferred image base.
     pub fn image_base(&self) -> u64 {
         self.image_base
+    }
+
+    /// Append a new section with the given data and access, returning its virtual
+    /// address — the format-neutral form matching
+    /// [`ElfImage::add_section`](crate::elf::ElfImage::add_section) and
+    /// [`AnyImage::add_section`](crate::image::AnyImage::add_section). For full
+    /// control over the section characteristics, use [`file_mut`](Self::file_mut)
+    /// and [`PEImageDef::new_section`].
+    pub fn add_section(
+        &mut self,
+        name: &str,
+        data: &[u8],
+        perms: SectionPermissions,
+    ) -> Result<u64> {
+        let flags = match perms {
+            SectionPermissions::ReadOnly => {
+                SectionFlags::CNT_INITIALIZED_DATA | SectionFlags::MEM_READ
+            }
+            SectionPermissions::ReadWrite => {
+                SectionFlags::CNT_INITIALIZED_DATA
+                    | SectionFlags::MEM_READ
+                    | SectionFlags::MEM_WRITE
+            }
+            SectionPermissions::ReadExecute => {
+                SectionFlags::CNT_CODE | SectionFlags::MEM_EXECUTE | SectionFlags::MEM_READ
+            }
+        };
+        let rva = self.pe.new_section(name, flags).add_data(data);
+        Ok(self.image_base + rva as u64)
     }
 
     /// Overwrite the bytes at virtual address `vaddr`, reflected by

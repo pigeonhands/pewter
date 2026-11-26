@@ -46,32 +46,32 @@ std::fs::write("app.patched.exe", image.write_file()?)?;
 alignment below the page size (e.g. crossgen output) keep their file offsets congruent to their
 RVAs so they can still be mapped directly.
 
-`AnyImage` supports the same **load → edit → write** flow without caring whether the file is PE or
-ELF. `write_at_vaddr` patches bytes at a virtual address for either format; `write_file` serialises
-the result; and `as_pe_mut`/`as_elf_mut` reach the format-specific editable image for more.
+Both PE and ELF are editable, and `AnyImage` exposes the same **load → edit → write** flow without
+caring which it is: `add_section` appends a section, `write_at_vaddr` patches bytes at a virtual
+address, `write_file` serialises the result, and `as_pe_mut`/`as_elf_mut` reach the format-specific
+image for finer control.
 
 ```rust
-use pewter::image::AnyImage;
+use pewter::image::{AnyImage, SectionPermissions};
 
 let mut image = AnyImage::load(&std::fs::read("app.bin")?)?;
 
-// Format-agnostic: patch bytes at a virtual address.
-image.write_at_vaddr(0x140001000, &[0x90, 0x90])?;
-
-// PE-specific editing (adding/resizing sections) through as_pe_mut:
-if let Some(pe) = image.as_pe_mut() {
-    let rva = pe.file_mut()
-        .new_section(".extra", SectionFlags::CNT_INITIALIZED_DATA | SectionFlags::MEM_READ)
-        .add_data(b"hello");
-    pe.file_mut().write_at_rva(rva as u32, b"HELLO")?;
-}
+// Format-agnostic edits — same code for a .exe/.dll or an .so:
+let vaddr = image.add_section(".payload", code, SectionPermissions::ReadExecute)?;
+image.write_at_vaddr(0x1000, &[0x90, 0x90])?;
 
 std::fs::write("app.patched.bin", image.write_file()?)?;
 ```
 
-PE re-serialises edits (recomputing headers and checksum); ELF applies the `write_at_vaddr` patches
-to its source bytes. Adding or resizing ELF sections isn't supported — build fresh ELF output with
-`ElfImageDef` for that.
+`add_section` maps `SectionPermissions` to PE section characteristics or ELF `ALLOC` flags and returns
+the new section's virtual address. For finer control, `as_pe_mut().file_mut()` gives the full
+`PEImageDef`, and `as_elf_mut().add_raw_section(...)` takes an explicit ELF `SectionType`/flags (e.g.
+a non-`ALLOC` note).
+
+Under the hood PE re-serialises edits (recomputing headers and checksum), while ELF appends new
+content after the original — adding a `PT_LOAD` (by relocating the program-header table) for a
+loadable section — so the original segments never move and the file still loads. Resizing an
+*existing* ELF section in place isn't supported; build fresh ELF output with `ElfImageDef` for that.
 
 `AnyImage::forwarding_proxy` generates a forwarding **proxy** in one call: it forwards the real
 library's exports to a renamed copy and makes the loader auto-load a payload (e.g. an injector), so
@@ -138,7 +138,9 @@ let proxy = ElfImageDef::dynamic_proxy(
 std::fs::write("libfoo.so.1", proxy)?;
 ```
 
-Full round-trip rewriting of an arbitrary existing ELF, symbol versioning (`.gnu.version*`), and
+An *existing* ELF can be edited through `ElfImage` (patch bytes at a vaddr, or `add_section` to append
+a section, relocating the program-header table for a loadable one) — see the `AnyImage` editing
+section above. Rewriting an arbitrary ELF's existing layout, symbol versioning (`.gnu.version*`), and
 `.dynsym` re-export thunks (for `dlopen`+`dlsym` on the proxy itself) aren't implemented yet.
 
 ## Tests
