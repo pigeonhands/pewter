@@ -216,12 +216,25 @@ impl<'a> AnyImage<'a> {
         }
     }
 
+    /// Overwrite the bytes at virtual address `vaddr`, for either format — the
+    /// format-agnostic way to patch a loaded image before [`write_file`](Self::write_file).
+    /// Patches in place; adding or resizing sections is PE-only (through
+    /// [`as_pe_mut`](Self::as_pe_mut)). Fails if `vaddr` is unmapped or the write
+    /// would overflow the file.
+    pub fn write_at_vaddr(&mut self, vaddr: u64, data: &[u8]) -> Result<()> {
+        match self {
+            Self::Pe(image) => image.write_at_vaddr(vaddr, data),
+            Self::Elf(image) => image.write_at_vaddr(vaddr, data),
+        }
+    }
+
     /// Serialize the image back to bytes, reflecting any edits made through
-    /// [`as_pe_mut`](Self::as_pe_mut). PE re-serializes (recomputing the header
-    /// sizes, section offsets and checksum); ELF returns its source bytes
-    /// unchanged — editing an existing ELF isn't supported yet, so use
+    /// [`write_at_vaddr`](Self::write_at_vaddr) or [`as_pe_mut`](Self::as_pe_mut).
+    /// PE re-serializes (recomputing the header sizes, section offsets and
+    /// checksum); ELF applies the recorded patches to its source bytes (adding or
+    /// resizing ELF sections isn't supported — use
     /// [`ElfImageDef`](crate::elf::ElfImageDef) or [`forwarding_proxy`](Self::forwarding_proxy)
-    /// for fresh ELF output.
+    /// for fresh ELF output).
     pub fn write_file(&mut self) -> Result<Vec<u8>> {
         match self {
             Self::Pe(image) => image.write_file(),
@@ -444,5 +457,63 @@ mod tests {
         let mut image = AnyImage::load(&bytes).unwrap();
         assert!(image.as_elf_mut().is_some());
         assert_eq!(image.write_file().unwrap(), bytes);
+    }
+
+    /// Patch bytes at a vaddr on a PE through `AnyImage`, then read them back
+    /// from the re-serialized image.
+    #[test]
+    fn patch_pe_at_vaddr() {
+        use crate::pe::{file::definition::PEImageDef, sections::SectionFlags};
+
+        let mut def = PEImageDef::new_dll(ImageFileMachine::Amd64);
+        let rva = def
+            .new_section(
+                ".data",
+                SectionFlags::CNT_INITIALIZED_DATA
+                    | SectionFlags::MEM_READ
+                    | SectionFlags::MEM_WRITE,
+            )
+            .add_data(&[0u8; 8]) as u64;
+        let base = def.write_file().unwrap();
+
+        let mut image = AnyImage::load(&base).unwrap();
+        let vaddr = image.as_pe().unwrap().image_base() + rva;
+        image.write_at_vaddr(vaddr, b"ABCD").unwrap();
+        let out = image.write_file().unwrap();
+
+        let reloaded = AnyImage::load(&out).unwrap();
+        assert_eq!(reloaded.bytes(vaddr, 4), Some(&b"ABCD"[..]));
+    }
+
+    /// Patch bytes at a vaddr on an ELF through `AnyImage`: the change lands at
+    /// the mapped file offset, the file keeps its size, and an unmapped vaddr is
+    /// rejected.
+    #[test]
+    fn patch_elf_at_vaddr() {
+        use crate::elf::{ElfClass, ElfImageDef, ElfMachine};
+
+        let bytes = ElfImageDef::dynamic_proxy(
+            ElfClass::Elf64,
+            ElfMachine::X86_64,
+            "libx.so",
+            &["libc.so.6"],
+        )
+        .unwrap();
+        let mut image = AnyImage::load(&bytes).unwrap();
+
+        let section = image
+            .as_elf()
+            .unwrap()
+            .elf()
+            .section_by_name(".dynstr")
+            .unwrap()
+            .header;
+        image.write_at_vaddr(section.addr, &[0x41]).unwrap();
+        let out = image.write_file().unwrap();
+
+        assert_eq!(out.len(), bytes.len());
+        assert_eq!(out[section.offset as usize], 0x41);
+        // An unmapped vaddr is an error, not a silent no-op.
+        assert!(image.write_at_vaddr(u64::MAX, &[0]).is_err());
     }
 }

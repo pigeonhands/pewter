@@ -47,23 +47,31 @@ alignment below the page size (e.g. crossgen output) keep their file offsets con
 RVAs so they can still be mapped directly.
 
 `AnyImage` supports the same **load → edit → write** flow without caring whether the file is PE or
-ELF: `as_pe_mut`/`as_elf_mut` reach the editable image, and `write_file` serialises it back.
+ELF. `write_at_vaddr` patches bytes at a virtual address for either format; `write_file` serialises
+the result; and `as_pe_mut`/`as_elf_mut` reach the format-specific editable image for more.
 
 ```rust
 use pewter::image::AnyImage;
 
-let mut image = AnyImage::load(&std::fs::read("app.exe")?)?;
+let mut image = AnyImage::load(&std::fs::read("app.bin")?)?;
+
+// Format-agnostic: patch bytes at a virtual address.
+image.write_at_vaddr(0x140001000, &[0x90, 0x90])?;
+
+// PE-specific editing (adding/resizing sections) through as_pe_mut:
 if let Some(pe) = image.as_pe_mut() {
     let rva = pe.file_mut()
         .new_section(".extra", SectionFlags::CNT_INITIALIZED_DATA | SectionFlags::MEM_READ)
         .add_data(b"hello");
     pe.file_mut().write_at_rva(rva as u32, b"HELLO")?;
 }
-std::fs::write("app.patched.exe", image.write_file()?)?;
+
+std::fs::write("app.patched.bin", image.write_file()?)?;
 ```
 
-(PE re-serialises edits; ELF `write_file` returns its source bytes unchanged, since editing an
-existing ELF in place isn't supported yet — build fresh ELF output with `ElfImageDef`.)
+PE re-serialises edits (recomputing headers and checksum); ELF applies the `write_at_vaddr` patches
+to its source bytes. Adding or resizing ELF sections isn't supported — build fresh ELF output with
+`ElfImageDef` for that.
 
 `AnyImage::forwarding_proxy` generates a forwarding **proxy** in one call: it forwards the real
 library's exports to a renamed copy and makes the loader auto-load a payload (e.g. an injector), so

@@ -45,6 +45,17 @@ impl PeImage {
         self.image_base
     }
 
+    /// Overwrite the bytes at virtual address `vaddr`, reflected by
+    /// [`write_file`](Self::write_file). Translates `vaddr` to an RVA against the
+    /// image base and writes through [`PEImageDef::write_at_rva`].
+    pub fn write_at_vaddr(&mut self, vaddr: u64, data: &[u8]) -> Result<()> {
+        let rva = vaddr
+            .checked_sub(self.image_base)
+            .and_then(|rva| u32::try_from(rva).ok())
+            .ok_or_else(|| PewterError::invalid_image_format("vaddr is outside this image"))?;
+        self.pe.write_at_rva(rva, data)
+    }
+
     /// Serialize the image back to bytes, reflecting any edits: recomputes the
     /// header sizes, section offsets and checksum (see [`PEImageDef::write_file`]).
     pub fn write_file(&mut self) -> Result<Vec<u8>> {

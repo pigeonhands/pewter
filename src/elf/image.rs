@@ -4,7 +4,7 @@ use super::{
     ElfFile, ElfImageDef, RelocatedPointers, SegmentFlags, SegmentType, SymbolBinding, SymbolType,
 };
 use crate::{
-    error::Result,
+    error::{PewterError, Result},
     image::{c_str_bytes, Export, ExportLocation, LoadedImage, ProxyConfig},
     pe::coff::ImageFileMachine,
     string::String,
@@ -18,13 +18,20 @@ use crate::{
 pub struct ElfImage<'a> {
     elf: ElfFile<'a>,
     pointers: RelocatedPointers,
+    /// Pending in-place byte edits as `(file offset, bytes)`, applied by
+    /// [`write_file`](Self::write_file). Recorded by [`write_at_vaddr`](Self::write_at_vaddr).
+    patches: Vec<(u64, Vec<u8>)>,
 }
 
 impl<'a> ElfImage<'a> {
     pub fn parse(data: &'a [u8]) -> Result<Self> {
         let elf = ElfFile::parse(data)?;
         let pointers = elf.relocated_pointers()?;
-        Ok(Self { elf, pointers })
+        Ok(Self {
+            elf,
+            pointers,
+            patches: Vec::new(),
+        })
     }
 
     /// The underlying parsed ELF.
@@ -32,11 +39,43 @@ impl<'a> ElfImage<'a> {
         &self.elf
     }
 
-    /// Serialize back to bytes. Editing an existing ELF in place isn't supported
-    /// yet, so this returns the source bytes unchanged; build fresh ELF output
-    /// with [`ElfImageDef`] or [`ElfImage::forwarding_proxy`] instead.
+    /// Overwrite the bytes at virtual address `vaddr` (a patch applied by
+    /// [`write_file`](Self::write_file)). Fails if `vaddr` is not backed by a
+    /// `PT_LOAD` segment, or the write would run past the end of the file —
+    /// adding or resizing sections isn't supported, only patching in place.
+    ///
+    /// The patch is recorded, not applied to this view: reads here still see the
+    /// original bytes until the next load.
+    pub fn write_at_vaddr(&mut self, vaddr: u64, data: &[u8]) -> Result<()> {
+        let offset = self.elf.vaddr_to_offset(vaddr).ok_or_else(|| {
+            PewterError::invalid_image_format("vaddr is not mapped by any PT_LOAD segment")
+        })?;
+        let fits = offset
+            .checked_add(data.len())
+            .is_some_and(|end| end <= self.elf.file_bytes().len());
+        if !fits {
+            return Err(PewterError::invalid_image_format(
+                "patch runs past the end of the file",
+            ));
+        }
+        self.patches.push((offset as u64, data.to_vec()));
+        Ok(())
+    }
+
+    /// Serialize back to bytes, applying any [`write_at_vaddr`](Self::write_at_vaddr)
+    /// patches to a copy of the source. Adding or resizing sections isn't
+    /// supported — build fresh ELF output with [`ElfImageDef`] or
+    /// [`ElfImage::forwarding_proxy`] for that.
     pub fn write_file(&self) -> Result<Vec<u8>> {
-        Ok(self.elf.file_bytes().to_vec())
+        let mut bytes = self.elf.file_bytes().to_vec();
+        for (offset, data) in &self.patches {
+            let start = *offset as usize;
+            let slot = bytes
+                .get_mut(start..start + data.len())
+                .ok_or_else(|| PewterError::invalid_image_format("patch is outside the file"))?;
+            slot.copy_from_slice(data);
+        }
+        Ok(bytes)
     }
 
     /// Build a forwarding proxy `.so` for this image (see [`ProxyConfig`]).
