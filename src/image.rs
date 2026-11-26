@@ -516,4 +516,77 @@ mod tests {
         // An unmapped vaddr is an error, not a silent no-op.
         assert!(image.write_at_vaddr(u64::MAX, &[0]).is_err());
     }
+
+    /// Add a non-ALLOC section to an existing ELF through `AnyImage`: the section
+    /// appears on re-parse, the original sections survive, and — crucially —
+    /// every `PT_LOAD` maps byte-identical content, so the file still loads.
+    #[test]
+    fn add_section_to_existing_elf() {
+        use crate::elf::{
+            ElfClass, ElfFile, ElfImageDef, ElfMachine, SectionFlags, SectionType, SegmentType,
+        };
+
+        let orig = ElfImageDef::dynamic_proxy(
+            ElfClass::Elf64,
+            ElfMachine::X86_64,
+            "libedit.so",
+            &["libc.so.6"],
+        )
+        .unwrap();
+
+        let mut image = AnyImage::load(&orig).unwrap();
+        image
+            .as_elf_mut()
+            .unwrap()
+            .add_section(
+                ".note.xur",
+                SectionType::Note,
+                SectionFlags::empty(),
+                Vec::from(*b"xur was here"),
+            )
+            .unwrap();
+        let out = image.write_file().unwrap();
+
+        let edited = ElfFile::parse(&out).unwrap();
+        assert_eq!(
+            edited.section_by_name(".note.xur").expect(".note.xur").data,
+            b"xur was here"
+        );
+        // Original sections survive the rebuild of the section table and .shstrtab.
+        assert!(edited.section_by_name(".dynstr").is_some());
+        assert!(edited.section_by_name(".dynamic").is_some());
+
+        // Every original PT_LOAD maps identical bytes (so the loaded image is
+        // intact) — except e_shoff/e_shnum in the ELF header, which point at the
+        // relocated section table and are irrelevant to loading.
+        let original = ElfFile::parse(&orig).unwrap();
+        for ph in original
+            .program_headers
+            .iter()
+            .filter(|p| p.segment_type == SegmentType::Load)
+        {
+            let (start, len) = (ph.offset as usize, ph.file_size as usize);
+            let mut a = orig[start..start + len].to_vec();
+            let mut b = out[start..start + len].to_vec();
+            if start == 0 {
+                for range in [40..48usize, 60..62] {
+                    a[range.clone()].fill(0);
+                    b[range].fill(0);
+                }
+            }
+            assert_eq!(a, b, "PT_LOAD bytes at {start:#x} changed");
+        }
+
+        // Loadable (ALLOC) sections are refused for now, not silently broken.
+        assert!(image
+            .as_elf_mut()
+            .unwrap()
+            .add_section(
+                ".bad",
+                SectionType::ProgBits,
+                SectionFlags::ALLOC,
+                Vec::new()
+            )
+            .is_err());
+    }
 }
