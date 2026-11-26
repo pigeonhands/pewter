@@ -607,7 +607,7 @@ mod tests {
             ElfClass::Elf64,
             ElfMachine::X86_64,
             "libproxy.so",
-            &["libreal_orig.so", "libxur_stub.so"],
+            &["libreal_orig.so", "libpayload.so"],
         )
         .unwrap();
         let elf = ElfFile::parse(&bytes).unwrap();
@@ -624,7 +624,7 @@ mod tests {
 
         // The dependency names live in .dynstr.
         let dynstr = elf.section_by_name(".dynstr").expect(".dynstr").data;
-        for name in ["libproxy.so", "libreal_orig.so", "libxur_stub.so"] {
+        for name in ["libproxy.so", "libreal_orig.so", "libpayload.so"] {
             assert!(
                 dynstr.windows(name.len()).any(|w| w == name.as_bytes()),
                 "{name} missing from .dynstr"

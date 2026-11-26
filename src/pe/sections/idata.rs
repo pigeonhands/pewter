@@ -377,8 +377,7 @@ mod tests {
     #[test]
     fn add_import_round_trips() {
         let mut dll = PEImageDef::new_dll(ImageFileMachine::Amd64);
-        dll.add_import_table(&[("xur_stub.dll", &["xur_stub_run"])])
-            .unwrap();
+        dll.add_import_table(&[("payload.dll", &["init"])]).unwrap();
         let bytes = dll.write_file().unwrap();
 
         let pe = PEFile::parse(&bytes).unwrap();
@@ -387,7 +386,7 @@ mod tests {
             .unwrap()
             .expect("import table present");
         let entry = &imports.entries.0[0];
-        assert_eq!(entry.dll_name, "xur_stub.dll");
+        assert_eq!(entry.dll_name, "payload.dll");
         let names: crate::vec::Vec<&str> = entry
             .import_lookup_table
             .0
@@ -397,6 +396,6 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(names, ["xur_stub_run"]);
+        assert_eq!(names, ["init"]);
     }
 }
