@@ -138,10 +138,12 @@ let proxy = ElfImageDef::dynamic_proxy(
 std::fs::write("libfoo.so.1", proxy)?;
 ```
 
-An *existing* ELF can be edited through `ElfImage` (patch bytes at a vaddr, or `add_section` to append
-a section, relocating the program-header table for a loadable one) — see the `AnyImage` editing
-section above. Rewriting an arbitrary ELF's existing layout, symbol versioning (`.gnu.version*`), and
-`.dynsym` re-export thunks (for `dlopen`+`dlsym` on the proxy itself) aren't implemented yet.
+An *existing* ELF can be edited through `ElfImage`: patch bytes at a vaddr, `add_section` to append a
+section (relocating the program-header table for a loadable one), or `add_needed` to add a
+`DT_NEEDED` dependency in place (like `patchelf --add-needed` — it grows `.dynstr` and repoints
+`DT_STRTAB`, using a spare `.dynamic` slot for the entry). See the `AnyImage` editing section above.
+Rewriting an arbitrary ELF's existing layout, symbol versioning (`.gnu.version*`), `.dynamic`
+relocation (for an unpadded `.dynamic`), and `.dynsym` re-export thunks aren't implemented yet.
 
 ## Tests
 

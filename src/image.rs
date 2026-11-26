@@ -677,4 +677,60 @@ mod tests {
         let reloaded = AnyImage::load(&out).unwrap();
         assert_eq!(reloaded.bytes(vaddr, 5), Some(&b"hello"[..]));
     }
+
+    /// `add_needed` adds a `DT_NEEDED` to an existing ELF: resolving the needed
+    /// names through the (repointed) `DT_STRTAB` yields both the original
+    /// dependency and the new one — proving `.dynstr` moved, `DT_STRTAB` was
+    /// repointed, and a `DT_NEEDED` was inserted.
+    #[test]
+    fn add_needed_to_existing_elf() {
+        use crate::elf::{ElfClass, ElfFile, ElfImageDef, ElfMachine};
+
+        let orig = ElfImageDef::dynamic_proxy(
+            ElfClass::Elf64,
+            ElfMachine::X86_64,
+            "libx.so",
+            &["libc.so.6"],
+        )
+        .unwrap();
+        let mut image = AnyImage::load(&orig).unwrap();
+        image
+            .as_elf_mut()
+            .unwrap()
+            .add_needed("libextra.so")
+            .unwrap();
+        let out = image.write_file().unwrap();
+
+        let edited = ElfFile::parse(&out).unwrap();
+        let dynamic = edited.section_by_name(".dynamic").expect(".dynamic").data;
+        let word = |at: usize| u64::from_le_bytes(dynamic[at..at + 8].try_into().unwrap());
+
+        let mut strtab = 0;
+        let mut needed = Vec::new();
+        let mut i = 0;
+        while i + 16 <= dynamic.len() {
+            match (word(i), word(i + 8)) {
+                (5, value) => strtab = value,     // DT_STRTAB
+                (1, value) => needed.push(value), // DT_NEEDED
+                (0, _) => break,                  // DT_NULL terminator
+                _ => {}
+            }
+            i += 16;
+        }
+
+        let name_at = |offset: u64| {
+            let data = edited.data_at_vaddr(strtab + offset).unwrap();
+            let end = data.iter().position(|b| *b == 0).unwrap_or(data.len());
+            String::from_utf8_lossy(&data[..end]).into_owned()
+        };
+        let names: Vec<String> = needed.iter().map(|&o| name_at(o)).collect();
+        assert!(
+            names.iter().any(|n| n == "libc.so.6"),
+            "kept original: {names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n == "libextra.so"),
+            "added new: {names:?}"
+        );
+    }
 }

@@ -38,6 +38,10 @@ pub struct ElfImage<'a> {
     /// Sections to append at [`write_file`](Self::write_file), recorded by
     /// [`add_section`](Self::add_section).
     new_sections: Vec<SectionDef>,
+    /// If set, point the `.dynamic` section's `sh_link` at this section index at
+    /// [`write_file`](Self::write_file) — used by [`add_needed`](Self::add_needed)
+    /// after it relocates `.dynstr`, so static tools follow the new table too.
+    relink_dynamic_strtab: Option<u32>,
 }
 
 impl<'a> ElfImage<'a> {
@@ -49,6 +53,7 @@ impl<'a> ElfImage<'a> {
             pointers,
             patches: Vec::new(),
             new_sections: Vec::new(),
+            relink_dynamic_strtab: None,
         })
     }
 
@@ -149,6 +154,136 @@ impl<'a> ElfImage<'a> {
             entry_size: 0,
         });
         Ok(addr)
+    }
+
+    /// Add a `DT_NEEDED` dependency on `soname`, so the loader auto-loads it when
+    /// this library is loaded (like `patchelf --add-needed`). Built from the
+    /// other edits: `.dynstr` is grown (via [`add_raw_section`](Self::add_raw_section),
+    /// since it has no room for a new name) and `.dynamic` is patched in place
+    /// (via [`write_at_vaddr`](Self::write_at_vaddr)) to repoint `DT_STRTAB`/
+    /// `DT_STRSZ` and turn a spare `DT_NULL` slot into the new `DT_NEEDED`.
+    ///
+    /// Fails if there is no spare `DT_NULL` slot in `.dynamic` (rewriting an
+    /// exactly-sized `.dynamic` would need `PT_DYNAMIC` relocation, not done yet).
+    pub fn add_needed(&mut self, soname: &str) -> Result<()> {
+        const DT_NULL: u64 = 0;
+        const DT_NEEDED: u64 = 1;
+        const DT_STRTAB: u64 = 5;
+        const DT_STRSZ: u64 = 10;
+
+        let is_64 = self.elf.is_64();
+        let little_endian = self.elf.header.byte_order == ElfData::Little;
+        let word = if is_64 { 8usize } else { 4 };
+        let entsize = word * 2;
+
+        // Capture what we need from .dynamic/.dynstr as owned data, so the
+        // immutable borrows end before the &mut self edits below.
+        let dynamic = self
+            .elf
+            .section_by_name(".dynamic")
+            .ok_or_else(|| PewterError::invalid_image_format("no .dynamic section"))?;
+        let dyn_addr = dynamic.header.addr;
+        let dyn_data = dynamic.data.to_vec();
+        if dyn_addr == 0 {
+            return Err(PewterError::invalid_image_format(".dynamic is not mapped"));
+        }
+        let mut new_dynstr = self
+            .elf
+            .section_by_name(".dynstr")
+            .ok_or_else(|| PewterError::invalid_image_format("no .dynstr section"))?
+            .data
+            .to_vec();
+
+        // Grow .dynstr with the new name; the offset is where it lands.
+        let name_offset = new_dynstr.len() as u64;
+        new_dynstr.extend_from_slice(soname.as_bytes());
+        new_dynstr.push(0);
+        let new_strsz = new_dynstr.len() as u64;
+
+        // Read a tag/value word honouring class and byte order.
+        let read_word = |data: &[u8], at: usize| -> u64 {
+            if is_64 {
+                let b = data[at..at + 8].try_into().unwrap();
+                if little_endian {
+                    u64::from_le_bytes(b)
+                } else {
+                    u64::from_be_bytes(b)
+                }
+            } else {
+                let b = data[at..at + 4].try_into().unwrap();
+                if little_endian {
+                    u32::from_le_bytes(b) as u64
+                } else {
+                    u32::from_be_bytes(b) as u64
+                }
+            }
+        };
+        // Encode a value as a class-sized word.
+        let word_bytes = |value: u64| -> Vec<u8> {
+            if is_64 {
+                let b = if little_endian {
+                    value.to_le_bytes()
+                } else {
+                    value.to_be_bytes()
+                };
+                b.to_vec()
+            } else if little_endian {
+                (value as u32).to_le_bytes().to_vec()
+            } else {
+                (value as u32).to_be_bytes().to_vec()
+            }
+        };
+
+        // Locate DT_STRTAB, DT_STRSZ, and the terminating DT_NULL (which needs a
+        // spare DT_NULL slot after it to remain a valid terminator).
+        let count = dyn_data.len() / entsize;
+        let (mut strtab, mut strsz, mut null) = (None, None, None);
+        for i in 0..count {
+            match read_word(&dyn_data, i * entsize) {
+                DT_STRTAB => strtab = Some(i),
+                DT_STRSZ => strsz = Some(i),
+                DT_NULL if null.is_none() => null = Some(i),
+                _ => {}
+            }
+        }
+        let strtab = strtab.ok_or_else(|| PewterError::invalid_image_format("no DT_STRTAB"))?;
+        let strsz = strsz.ok_or_else(|| PewterError::invalid_image_format("no DT_STRSZ"))?;
+        let null = null.ok_or_else(|| {
+            PewterError::invalid_image_format("no DT_NULL terminator in .dynamic")
+        })?;
+        if null + 1 >= count {
+            return Err(PewterError::invalid_image_format(
+                "no spare .dynamic slot for a new DT_NEEDED (add_needed needs trailing padding)",
+            ));
+        }
+
+        // Append the enlarged .dynstr as a new loadable section and learn its vaddr.
+        let dynstr_vaddr = self.add_raw_section(
+            ".dynstr",
+            SectionType::StrTab,
+            SectionFlags::ALLOC,
+            new_dynstr,
+        )?;
+        // Point .dynamic's sh_link at the new .dynstr (its final section index) so
+        // static tools resolve the new names, matching the repointed DT_STRTAB.
+        self.relink_dynamic_strtab =
+            Some((self.elf.sections.len() + self.new_sections.len() - 1) as u32);
+
+        // Patch .dynamic in place: repoint the string table, then overwrite the
+        // DT_NULL terminator with the new DT_NEEDED (the slot after it stays NULL).
+        self.write_at_vaddr(
+            dyn_addr + (strtab * entsize + word) as u64,
+            &word_bytes(dynstr_vaddr),
+        )?;
+        self.write_at_vaddr(
+            dyn_addr + (strsz * entsize + word) as u64,
+            &word_bytes(new_strsz),
+        )?;
+        let mut entry = word_bytes(DT_NEEDED);
+        entry.extend_from_slice(&word_bytes(name_offset));
+        self.write_at_vaddr(dyn_addr + (null * entsize) as u64, &entry)?;
+
+        Ok(())
     }
 
     /// Serialize back to bytes, applying any [`write_at_vaddr`](Self::write_at_vaddr)
@@ -274,6 +409,16 @@ impl<'a> ElfImage<'a> {
             h.name = name;
         }
         headers.extend(new_headers);
+
+        // Repoint .dynamic's sh_link at a relocated .dynstr, if add_needed asked.
+        if let Some(link) = self.relink_dynamic_strtab {
+            for h in headers
+                .iter_mut()
+                .filter(|h| h.section_type == SectionType::Dynamic)
+            {
+                h.link = link;
+            }
+        }
 
         // If any loadable sections were added, relocate and grow the program-
         // header table (it can't grow in place without shifting mapped content).

@@ -356,7 +356,11 @@ impl ElfImageDef {
         let dynstr_off = cursor;
         cursor = dynstr_off + dynstr.len() as u64;
         let dynamic_off = align_up(cursor, word);
-        let n_entries = 6 + needed.len() as u64 + 1; // fixed six + needed + NULL
+        // Six fixed entries, one per DT_NEEDED, a DT_NULL terminator, and a few
+        // spare DT_NULL slots (as real linkers pad .dynamic) so the proxy can
+        // later take an extra DT_NEEDED in place (see ElfImage::add_needed).
+        const DYNAMIC_SPARE: u64 = 5;
+        let n_entries = 6 + needed.len() as u64 + 1 + DYNAMIC_SPARE;
         let dynamic_size = n_entries * 2 * word;
         let load_size = dynamic_off + dynamic_size;
 
@@ -371,7 +375,10 @@ impl ElfImageDef {
         for &off in &needed_offs {
             dyn_entry(&mut dyn_w, dt::NEEDED, off);
         }
-        dyn_entry(&mut dyn_w, dt::NULL, 0);
+        // The terminator plus the spare slots (all DT_NULL / zero).
+        for _ in 0..=DYNAMIC_SPARE {
+            dyn_entry(&mut dyn_w, dt::NULL, 0);
+        }
         let dynamic = dyn_w.data;
         debug_assert_eq!(dynamic.len() as u64, dynamic_size);
 
