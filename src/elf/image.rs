@@ -32,6 +32,13 @@ impl<'a> ElfImage<'a> {
         &self.elf
     }
 
+    /// Serialize back to bytes. Editing an existing ELF in place isn't supported
+    /// yet, so this returns the source bytes unchanged; build fresh ELF output
+    /// with [`ElfImageDef`] or [`ElfImage::forwarding_proxy`] instead.
+    pub fn write_file(&self) -> Result<Vec<u8>> {
+        Ok(self.elf.file_bytes().to_vec())
+    }
+
     /// Build a forwarding proxy `.so` for this image (see [`ProxyConfig`]).
     ///
     /// ELF symbol scope is flat, so a `DT_NEEDED` on the renamed real library

@@ -33,9 +33,22 @@ impl PeImage {
         &self.pe
     }
 
+    /// The parsed image, mutably — add sections, patch bytes, rewrite the export
+    /// or import tables, then [`write_file`](Self::write_file). All of
+    /// [`PEImageDef`]'s editing surface is reachable through this.
+    pub fn file_mut(&mut self) -> &mut PEImageDef {
+        &mut self.pe
+    }
+
     /// The preferred image base.
     pub fn image_base(&self) -> u64 {
         self.image_base
+    }
+
+    /// Serialize the image back to bytes, reflecting any edits: recomputes the
+    /// header sizes, section offsets and checksum (see [`PEImageDef::write_file`]).
+    pub fn write_file(&mut self) -> Result<Vec<u8>> {
+        self.pe.write_file()
     }
 
     /// Build a forwarding proxy DLL for this image (see [`ProxyConfig`]): forward

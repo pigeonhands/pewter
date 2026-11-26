@@ -189,13 +189,43 @@ impl<'a> AnyImage<'a> {
         }
     }
 
+    /// The ELF image, mutably, if this is one.
+    pub fn as_elf_mut(&mut self) -> Option<&mut ElfImage<'a>> {
+        match self {
+            Self::Elf(image) => Some(image),
+            Self::Pe(_) => None,
+        }
+    }
+
+    /// The PE image, mutably, if this is one — edit it (via
+    /// [`PeImage::file_mut`]) before [`write_file`](Self::write_file).
+    pub fn as_pe_mut(&mut self) -> Option<&mut PeImage> {
+        match self {
+            Self::Pe(image) => Some(image),
+            Self::Elf(_) => None,
+        }
+    }
+
     /// Build a forwarding proxy (PE `.dll` or ELF `.so`, matching this image) and
     /// return its bytes. Forwards to the format-specific implementation. See
-    /// [`ProxyConfig`]. (ELF is not implemented yet.)
+    /// [`ProxyConfig`].
     pub fn forwarding_proxy(&self, config: &ProxyConfig) -> Result<Vec<u8>> {
         match self {
             Self::Pe(image) => image.forwarding_proxy(config),
             Self::Elf(image) => image.forwarding_proxy(config),
+        }
+    }
+
+    /// Serialize the image back to bytes, reflecting any edits made through
+    /// [`as_pe_mut`](Self::as_pe_mut). PE re-serializes (recomputing the header
+    /// sizes, section offsets and checksum); ELF returns its source bytes
+    /// unchanged — editing an existing ELF isn't supported yet, so use
+    /// [`ElfImageDef`](crate::elf::ElfImageDef) or [`forwarding_proxy`](Self::forwarding_proxy)
+    /// for fresh ELF output.
+    pub fn write_file(&mut self) -> Result<Vec<u8>> {
+        match self {
+            Self::Pe(image) => image.write_file(),
+            Self::Elf(image) => image.write_file(),
         }
     }
 }
@@ -369,5 +399,50 @@ mod tests {
             .filter_map(|e| e.name)
             .collect();
         assert!(names.iter().any(|n| n == "Foo") && names.iter().any(|n| n == "Bar"));
+    }
+
+    /// The load → edit → write flow on a PE: edit through `as_pe_mut().file_mut()`,
+    /// then `write_file` serializes the change back.
+    #[test]
+    fn edit_pe_through_any_image() {
+        use crate::pe::{file::definition::PEImageDef, sections::SectionFlags};
+
+        let base = PEImageDef::new_dll(ImageFileMachine::Amd64)
+            .write_file()
+            .unwrap();
+
+        let mut image = AnyImage::load(&base).unwrap();
+        image
+            .as_pe_mut()
+            .expect("pe")
+            .file_mut()
+            .new_section(
+                ".note",
+                SectionFlags::CNT_INITIALIZED_DATA | SectionFlags::MEM_READ,
+            )
+            .add_data(b"hi");
+        let bytes = image.write_file().unwrap();
+
+        // The added section survives the round-trip.
+        let reparsed = PEImageDef::parse(&bytes).unwrap();
+        assert!(reparsed.sections.by_name(".note").is_some());
+    }
+
+    /// ELF `write_file` round-trips the source bytes (editing an existing ELF is
+    /// not supported), and `as_elf_mut` is available.
+    #[test]
+    fn elf_write_file_round_trips_source() {
+        use crate::elf::{ElfClass, ElfImageDef, ElfMachine};
+
+        let bytes = ElfImageDef::dynamic_proxy(
+            ElfClass::Elf64,
+            ElfMachine::X86_64,
+            "libx.so",
+            &["libc.so.6"],
+        )
+        .unwrap();
+        let mut image = AnyImage::load(&bytes).unwrap();
+        assert!(image.as_elf_mut().is_some());
+        assert_eq!(image.write_file().unwrap(), bytes);
     }
 }

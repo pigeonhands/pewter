@@ -46,6 +46,25 @@ std::fs::write("app.patched.exe", image.write_file()?)?;
 alignment below the page size (e.g. crossgen output) keep their file offsets congruent to their
 RVAs so they can still be mapped directly.
 
+`AnyImage` supports the same **load → edit → write** flow without caring whether the file is PE or
+ELF: `as_pe_mut`/`as_elf_mut` reach the editable image, and `write_file` serialises it back.
+
+```rust
+use pewter::image::AnyImage;
+
+let mut image = AnyImage::load(&std::fs::read("app.exe")?)?;
+if let Some(pe) = image.as_pe_mut() {
+    let rva = pe.file_mut()
+        .new_section(".extra", SectionFlags::CNT_INITIALIZED_DATA | SectionFlags::MEM_READ)
+        .add_data(b"hello");
+    pe.file_mut().write_at_rva(rva as u32, b"HELLO")?;
+}
+std::fs::write("app.patched.exe", image.write_file()?)?;
+```
+
+(PE re-serialises edits; ELF `write_file` returns its source bytes unchanged, since editing an
+existing ELF in place isn't supported yet — build fresh ELF output with `ElfImageDef`.)
+
 `AnyImage::forwarding_proxy` generates a forwarding **proxy** in one call: it forwards the real
 library's exports to a renamed copy and makes the loader auto-load a payload (e.g. an injector), so
 the payload's init runs when the program loads the proxy in place of the real library.
