@@ -5,7 +5,9 @@ use crate::{
     io::{ReadData, Reader},
 };
 
-use crate::pe::{coff, dos, optional_header, options::Options, sections::SectionTable};
+#[allow(deprecated)]
+use crate::pe::options::Options;
+use crate::pe::{coff, dos, optional_header, sections::SectionTable};
 
 use super::{
     optional_header::data_directories::{DataDirectories, ImageDataDirectory},
@@ -38,20 +40,29 @@ impl<'a> core::fmt::Debug for FileBytes<'a> {
 impl<'a> PEFile<'a> {
     pub const SIGNATURE: [u8; 4] = [b'P', b'E', 0, 0];
 
-    /// Parse with [`Options::default()`]
-    #[inline(always)]
-    pub fn parse(data: &'a [u8]) -> Result<Self> {
-        Self::parse_with_options(data, Options::default())
-    }
-
-    /// Parse with [`Options::minimal()`].
-    /// Does not parse any special sections.
+    /// Deprecated: identical to [`parse`](Self::parse).
+    #[deprecated(
+        since = "0.0.12",
+        note = "identical to `parse`; data directories are read on demand with the `read_*` methods"
+    )]
     #[inline(always)]
     pub fn parse_minimal(data: &'a [u8]) -> Result<Self> {
-        Self::parse_with_options(data, Options::minimal())
+        Self::parse(data)
     }
 
+    /// Deprecated: the options have no effect; identical to [`parse`](Self::parse).
+    #[deprecated(since = "0.0.12", note = "`Options` has no effect; use `parse`")]
+    #[allow(deprecated)]
+    #[inline(always)]
     pub fn parse_with_options(data: &'a [u8], _parse_options: Options) -> Result<Self> {
+        Self::parse(data)
+    }
+
+    /// Parse the DOS, COFF and optional headers and the section table.
+    ///
+    /// Data directories (exports, imports, TLS, ...) are not parsed up front;
+    /// read them on demand with the `read_*` methods.
+    pub fn parse(data: &'a [u8]) -> Result<Self> {
         let dos_header = dos::ImageDosHeader::read(&mut data.as_ref())?;
         let pe_offset = dos_header.e_lfanew as usize;
 

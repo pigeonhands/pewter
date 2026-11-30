@@ -17,8 +17,6 @@ use super::coff::CoffFileHeader;
 use super::optional_header::data_directories::ImageDataDirectory;
 use super::optional_header::OptionalHeader;
 
-use crate::vec::Vec;
-
 #[derive(Debug, Default, Clone, PartialEq)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct SectionTable(Table<SectionTableRow>);
@@ -435,26 +433,40 @@ pub trait ParseSectionData: Sized {
     ) -> Result<Self>;
 }
 
-/// Sections parsed from [OptionalHeader::data_directories](super::optional_header::OptionalHeader::data_directories).
-///
-/// If the section is not specified in [Options::parse_special_sections](crate::Options::parse_special_sections), it will be `None`.
-#[derive(Debug, Clone, Default, PartialEq)]
-#[cfg_attr(feature = "reflect", derive(facet::Facet))]
-pub struct SpecialSections {
-    /// .edata section
-    pub export_table: Option<edata::ExportTableDataDirectory>,
-    /// .rsrc
-    pub resource_table: Option<Vec<u8>>,
-    /// .idata section
-    pub import_table: Option<idata::ImportTableDataDirectory>,
-    /// .pdata section
-    pub exception_table: Option<pdata::ExceptionHandlerDataDirectory>,
-    /// certificate attribute table
-    pub certificate_table: Option<certificate::CertificateDataDirectory>,
-    /// The base relocation table address and size
-    pub relocation_table: Option<base_relocation::BaseRelocationDataDitectory>,
-    /// The TLS directory
-    pub tls_directory: Option<tls::TlsDirectory>,
+#[allow(deprecated)]
+pub use special_sections::SpecialSections;
+
+mod special_sections {
+    #![allow(deprecated)]
+    use super::{base_relocation, certificate, edata, idata, pdata, tls};
+    use crate::vec::Vec;
+
+    /// Sections parsed from [OptionalHeader::data_directories](crate::pe::optional_header::OptionalHeader::data_directories).
+    ///
+    /// Deprecated and unused: read each data directory on demand with the
+    /// `PEFile::read_*` methods instead.
+    #[deprecated(
+        since = "0.0.12",
+        note = "unused; read data directories with the `PEFile::read_*` methods"
+    )]
+    #[derive(Debug, Clone, Default, PartialEq)]
+    #[cfg_attr(feature = "reflect", derive(facet::Facet))]
+    pub struct SpecialSections {
+        /// .edata section
+        pub export_table: Option<edata::ExportTableDataDirectory>,
+        /// .rsrc
+        pub resource_table: Option<Vec<u8>>,
+        /// .idata section
+        pub import_table: Option<idata::ImportTableDataDirectory>,
+        /// .pdata section
+        pub exception_table: Option<pdata::ExceptionHandlerDataDirectory>,
+        /// certificate attribute table
+        pub certificate_table: Option<certificate::CertificateDataDirectory>,
+        /// The base relocation table address and size
+        pub relocation_table: Option<base_relocation::BaseRelocationDataDitectory>,
+        /// The TLS directory
+        pub tls_directory: Option<tls::TlsDirectory>,
+    }
 }
 
 #[cfg(test)]

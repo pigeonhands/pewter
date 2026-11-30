@@ -104,7 +104,7 @@ impl PEImageDef {
     }
 
     pub fn parse(data: &[u8]) -> Result<Self> {
-        PEFile::parse_minimal(data).map(Self::from_pe_file)
+        PEFile::parse(data).map(Self::from_pe_file)
     }
 
     pub fn from_pe_file(pe_file: PEFile) -> Self {

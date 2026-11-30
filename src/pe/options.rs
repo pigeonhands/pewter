@@ -1,6 +1,11 @@
+//! Deprecated PE parsing options. `PEFile` reads data directories on demand with
+//! its `read_*` methods, so these options have no effect.
+#![allow(deprecated)]
+
 use bitflags::bitflags;
 
 bitflags! {
+    #[deprecated(since = "0.0.12", note = "has no effect; data directories are read on demand with the `PEFile::read_*` methods")]
     #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
     #[cfg_attr(feature = "reflect", derive(facet::Facet), facet(opaque))]
     pub struct ParseSectionFlags : u16 {
@@ -14,13 +19,13 @@ bitflags! {
         const DEBUG = 1<<6;
         const ARCHITECTURE = 1<<7;
         const GLOBAL_PTR = 1<<8;
-        const TLS_TABLE = 1<<8;
-        const LOAD_CONFIG_TABLE = 1<<9;
-        const BOUND_TABLE = 1<<10;
-        const ITA = 1<<11;
-        const DELAY_IMPORT_DESCRIPTOR = 1<<12;
-        const CLR_RUNTIME_HEADER = 1<<13;
-        const RESERVED = 1<<14;
+        const TLS_TABLE = 1<<9;
+        const LOAD_CONFIG_TABLE = 1<<10;
+        const BOUND_TABLE = 1<<11;
+        const ITA = 1<<12;
+        const DELAY_IMPORT_DESCRIPTOR = 1<<13;
+        const CLR_RUNTIME_HEADER = 1<<14;
+        const RESERVED = 1<<15;
 
         const ALL = Self::EXPORT_TABLE.bits() |
             Self::IMPORT_TABLE.bits() |
@@ -41,7 +46,11 @@ bitflags! {
     }
 }
 
-/// Parsing options.
+/// Parsing options. Deprecated: they have no effect.
+#[deprecated(
+    since = "0.0.12",
+    note = "has no effect; use `PEFile::parse` and the `read_*` methods"
+)]
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 pub struct Options {

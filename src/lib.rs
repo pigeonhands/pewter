@@ -36,4 +36,6 @@ pub mod pe;
 #[cfg(feature = "reflect")]
 pub mod reflect;
 
-pub use pe::{options::Options, PEFile};
+#[allow(deprecated)]
+pub use pe::options::Options;
+pub use pe::PEFile;

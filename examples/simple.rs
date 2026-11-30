@@ -8,7 +8,7 @@ fn main() {
 
     let data = std::fs::read(&current_exec).unwrap();
 
-    let pe = PEFile::parse_minimal(&data).unwrap();
+    let pe = PEFile::parse(&data).unwrap();
 
     println!("{:#?}", pe);
     println!("Loaded {}", current_exec);

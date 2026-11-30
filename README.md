@@ -154,7 +154,8 @@ relocation (for an unpadded `.dynamic`), and `.dynsym` re-export thunks aren't i
 `PEFile` reads the data directories on demand: `read_export_table` (`.edata`), `read_import_table`
 (`.idata`), `read_resource_directory` (`.rsrc`), `read_exeption_table` (`.pdata`),
 `read_certificate_table`, `read_base_relocation_table`, `read_clr_runtime_header` (.NET) and
-`read_tls_directory`.
+`read_tls_directory`. (`parse_minimal`, `parse_with_options` and `Options` are deprecated: they
+are identical to `parse`, since nothing is parsed up front.)
 
 `PEImageDef` can also write export and import tables (`add_export_table`, `add_import_table`).
 
@@ -171,7 +172,6 @@ relocation (for an unpadded `.dynamic`), and `.dynsym` re-export thunks aren't i
 | Example                           | What it does                                                         |
 |-----------------------------------|----------------------------------------------------------------------|
 | `simple`                          | Parse and print a PE file (the example's own executable).            |
-| `parse_specific_special_sections` | Parse a PE file with explicit `Options`.                             |
 | `add_section`                     | Add a section to a PE and point a data directory at it.              |
 | `patch_image`                     | Add a section to a PE *or* ELF with the format-agnostic `AnyImage`.  |
 | `forward_exports`                 | Build a proxy DLL forwarding every export of a DLL or `.so`.         |
