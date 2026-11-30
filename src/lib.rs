@@ -9,7 +9,7 @@ mod alloc_containers {
 #[cfg(not(feature = "std"))]
 mod alloc_containers {
     extern crate alloc;
-    pub use alloc::{borrow, boxed, format, string, vec};
+    pub use alloc::{boxed, format, string, vec};
 }
 
 pub(crate) use alloc_containers::*;

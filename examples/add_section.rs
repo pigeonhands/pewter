@@ -33,24 +33,16 @@ fn main() {
             size: 6,
         };
 
-        let pacthed_data = def.write_file().unwrap();
+        let patched_data = def.write_file().unwrap();
 
-        let pe = PEFile::parse(&pacthed_data).unwrap();
+        let pe = PEFile::parse(&patched_data).unwrap();
         println!("{:#?}", pe);
 
         current_exec.set_extension("patched.exe");
-        std::fs::write(&current_exec, &pacthed_data).unwrap();
+        std::fs::write(&current_exec, &patched_data).unwrap();
         println!("Patched self {}", current_exec.display());
     } else {
         println!("{:#?}", pe);
         println!("Loaded self (did not patch)")
     }
-
-    // if let Some(optional_header) = &pe.optional_header {
-    //     let section = pe
-    //         .section_table
-    //         .find_rva(optional_header.data_directories.import_table.virtual_address as usize)
-    //         .unwrap();
-    //     println!("Import table is in {} section", section.name_str());
-    // }
 }

@@ -20,7 +20,9 @@ pewter
 
 
 -----
-A library for reading and writing PE files, reading ELF files, and generating ELF shared objects.
+A library for reading and writing PE and ELF files: parse them, edit an existing image (add sections,
+patch bytes, add imports/exports or `DT_NEEDED` dependencies), and generate forwarding proxies.
+`no_std` compatible (with `alloc`).
 
 The documentation for this code is directly from [Microsofts pe-format documentation](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format).
 ## Writing
@@ -54,10 +56,12 @@ image for finer control.
 ```rust
 use pewter::image::{AnyImage, SectionPermissions};
 
-let mut image = AnyImage::load(&std::fs::read("app.bin")?)?;
+let data = std::fs::read("app.bin")?;
+let mut image = AnyImage::load(&data)?;
 
 // Format-agnostic edits — same code for a .exe/.dll or an .so:
-let vaddr = image.add_section(".payload", code, SectionPermissions::ReadExecute)?;
+let code = [0xC3]; // ret
+let vaddr = image.add_section(".payload", &code, SectionPermissions::ReadExecute)?;
 image.write_at_vaddr(0x1000, &[0x90, 0x90])?;
 
 std::fs::write("app.patched.bin", image.write_file()?)?;
@@ -144,6 +148,40 @@ section (relocating the program-header table for a loadable one), or `add_needed
 `DT_STRTAB`, using a spare `.dynamic` slot for the entry). See the `AnyImage` editing section above.
 Rewriting an arbitrary ELF's existing layout, symbol versioning (`.gnu.version*`), `.dynamic`
 relocation (for an unpadded `.dynamic`), and `.dynsym` re-export thunks aren't implemented yet.
+
+## PE sections
+
+`PEFile` reads the data directories on demand: `read_export_table` (`.edata`), `read_import_table`
+(`.idata`), `read_resource_directory` (`.rsrc`), `read_exeption_table` (`.pdata`),
+`read_certificate_table`, `read_base_relocation_table`, `read_clr_runtime_header` (.NET) and
+`read_tls_directory`.
+
+`PEImageDef` can also write export and import tables (`add_export_table`, `add_import_table`).
+
+## Features
+
+| Feature   | Default | Description                                                              |
+|-----------|---------|--------------------------------------------------------------------------|
+| `std`     | yes     | Use `std`; without it the crate is `no_std` + `alloc`.                   |
+| `fast-rw` | yes     | Faster primitive reads/writes.                                           |
+| `reflect` | no      | Compile-time reflection of the public types via [`facet`](https://docs.rs/facet) (`pewter::reflect::roots`). |
+
+## Examples
+
+| Example                           | What it does                                                         |
+|-----------------------------------|----------------------------------------------------------------------|
+| `simple`                          | Parse and print a PE file (the example's own executable).            |
+| `parse_specific_special_sections` | Parse a PE file with explicit `Options`.                             |
+| `add_section`                     | Add a section to a PE and point a data directory at it.              |
+| `patch_image`                     | Add a section to a PE *or* ELF with the format-agnostic `AnyImage`.  |
+| `forward_exports`                 | Build a proxy DLL forwarding every export of a DLL or `.so`.         |
+| `hook_export`                     | Like `forward_exports`, but replace one export with local code.      |
+| `elf_proxy`                       | Build a minimal `DT_NEEDED` ELF proxy shared object.                 |
+| `elf_add_section`                 | Add a (loadable or non-`ALLOC`) section to an existing ELF.          |
+| `elf_add_needed`                  | Add a `DT_NEEDED` dependency to an existing ELF.                     |
+
+Each example's usage is in the doc comment at the top of its file, e.g.
+`cargo run --example patch_image -- libfoo.so libfoo.patched.so .note "hello"`.
 
 ## Tests
 
