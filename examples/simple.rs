@@ -1,15 +1,47 @@
-use std::env;
+//! Loads a PE or ELF file and prints a summary: format, machine, bitness and
+//! its exports. Uses the format-agnostic `AnyImage` / `LoadedImage` API.
+//!
+//! ```text
+//! cargo run --example simple -- [file]      # defaults to the example's own executable
+//! cargo run --example simple -- /usr/lib/libc.so.6
+//! ```
 
-use pewter::pe::PEFile;
+use std::{env, error::Error};
 
-fn main() {
-    let current_exec = env::args().next().unwrap();
-    //let current_exec = r#""C:\re\dnspy\bin\dnlib.dll"#;
+use pewter::image::{AnyImage, ExportLocation, LoadedImage};
 
-    let data = std::fs::read(&current_exec).unwrap();
+const MAX_EXPORTS: usize = 10;
 
-    let pe = PEFile::parse(&data).unwrap();
+fn main() -> Result<(), Box<dyn Error>> {
+    let path = match env::args().nth(1) {
+        Some(path) => path,
+        None => env::current_exe()?.to_string_lossy().into_owned(),
+    };
 
-    println!("{:#?}", pe);
-    println!("Loaded {}", current_exec);
+    let data = std::fs::read(&path)?;
+    let image = AnyImage::load(&data)?;
+
+    let format = match image {
+        AnyImage::Pe(_) => "PE",
+        AnyImage::Elf(_) => "ELF",
+    };
+    let bits = if image.is_64() { 64 } else { 32 };
+    println!(
+        "{path}: {format}, {bits}-bit, machine {:?}",
+        image.machine()
+    );
+
+    let exports = image.exports()?;
+    println!("{} exports", exports.len());
+    for export in exports.iter().take(MAX_EXPORTS) {
+        let name = export.name.as_deref().unwrap_or("<by ordinal>");
+        match &export.location {
+            ExportLocation::Address(vaddr) => println!("  {name} @ {vaddr:#x}"),
+            ExportLocation::Forwarder(target) => println!("  {name} -> {target}"),
+        }
+    }
+    if exports.len() > MAX_EXPORTS {
+        println!("  ... and {} more", exports.len() - MAX_EXPORTS);
+    }
+    Ok(())
 }
