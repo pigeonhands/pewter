@@ -1,11 +1,13 @@
 //! An owned, writable ELF image ([`ElfImageDef`]) — the ELF counterpart to
 //! [`crate::pe::file::definition::PEImageDef`].
 //!
-//! This first increment builds fresh shared objects (`ET_DYN`): add sections,
-//! then [`ElfImageDef::write_file`] lays out their file offsets, synthesises the
-//! `.shstrtab`, and emits a file that re-parses through [`ElfFile`]. The dynamic
-//! machinery (`.dynsym`/`.dynstr`, hash, `PT_LOAD`/`PT_DYNAMIC`, re-export
-//! thunks) lands in later increments.
+//! `new_shared` + `add_section` build a fresh shared object (`ET_DYN`), and
+//! [`ElfImageDef::write_file`] lays out the section file offsets, synthesises the
+//! `.shstrtab`, and emits a file that re-parses through [`ElfFile`].
+//! [`ElfImageDef::dynamic_proxy`] builds a complete, loadable `DT_NEEDED` proxy —
+//! `.dynsym`/`.dynstr`/`.hash` plus `PT_LOAD`/`PT_DYNAMIC`/`PT_GNU_STACK`. Editing
+//! an *existing* ELF in place (patch bytes, append sections, add `DT_NEEDED`)
+//! lives on [`crate::elf::ElfImage`]; `.dynsym` re-export thunks are a follow-up.
 
 use super::{
     ElfClass, ElfData, ElfHeader, ElfMachine, ElfType, ElfWriter, ProgramHeader, SectionFlags,

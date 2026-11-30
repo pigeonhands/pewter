@@ -259,12 +259,11 @@ impl<'a> AnyImage<'a> {
     }
 
     /// Serialize the image back to bytes, reflecting any edits made through
-    /// [`write_at_vaddr`](Self::write_at_vaddr) or [`as_pe_mut`](Self::as_pe_mut).
+    /// [`write_at_vaddr`](Self::write_at_vaddr), [`add_section`](Self::add_section)
+    /// or the typed [`as_pe_mut`](Self::as_pe_mut) / [`as_elf_mut`](Self::as_elf_mut).
     /// PE re-serializes (recomputing the header sizes, section offsets and
-    /// checksum); ELF applies the recorded patches to its source bytes (adding or
-    /// resizing ELF sections isn't supported — use
-    /// [`ElfImageDef`](crate::elf::ElfImageDef) or [`forwarding_proxy`](Self::forwarding_proxy)
-    /// for fresh ELF output).
+    /// checksum); ELF applies the recorded patches and appends any new sections
+    /// (resizing an *existing* ELF section in place isn't supported).
     pub fn write_file(&mut self) -> Result<Vec<u8>> {
         match self {
             Self::Pe(image) => image.write_file(),

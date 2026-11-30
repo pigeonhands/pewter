@@ -66,8 +66,8 @@ impl<'a> ElfImage<'a> {
 
     /// Overwrite the bytes at virtual address `vaddr` (a patch applied by
     /// [`write_file`](Self::write_file)). Fails if `vaddr` is not backed by a
-    /// `PT_LOAD` segment, or the write would run past the end of the file —
-    /// adding or resizing sections isn't supported, only patching in place.
+    /// `PT_LOAD` segment, or the write would run past the end of the file — this
+    /// patches in place; to grow the image use [`add_section`](Self::add_section).
     ///
     /// The patch is recorded, not applied to this view: reads here still see the
     /// original bytes until the next load.
