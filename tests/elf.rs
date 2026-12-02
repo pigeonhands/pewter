@@ -192,3 +192,24 @@ fn libc_loads_as_elf_with_exports() {
     assert!(image.is_mapped(vaddr));
     assert!(exports.windows(2).all(|w| w[0].name < w[1].name));
 }
+
+#[test]
+fn reads_needed_libraries() {
+    let path = "/usr/lib/libc.so.6";
+    let Ok(data) = std::fs::read(path) else {
+        eprintln!("skipping: {} not found", path);
+        return;
+    };
+    let elf = ElfFile::parse(&data).unwrap();
+    let needed = elf.needed_libraries().unwrap();
+    assert_eq!(elf.soname().unwrap(), Some("libc.so.6"));
+    if let Some(dynamic) = readelf(&["-dW"], path) {
+        let expected: Vec<&str> = dynamic
+            .lines()
+            .filter(|l| l.contains("(NEEDED)"))
+            .filter_map(|l| l.split('[').nth(1)?.split(']').next())
+            .collect();
+        assert_eq!(needed, expected);
+    }
+    assert!(needed.iter().any(|n| n.starts_with("ld-linux")));
+}

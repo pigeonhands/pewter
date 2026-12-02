@@ -1,6 +1,7 @@
 //! Reading ELF files (32 and 64 bit, either byte order).
 
 pub mod definition;
+mod dynamic;
 mod file;
 mod header;
 pub mod image;
@@ -12,6 +13,7 @@ mod symbols;
 mod writer;
 
 pub use definition::{ElfImageDef, SectionDef};
+pub use dynamic::*;
 pub(crate) use file::c_str;
 pub use file::ElfFile;
 pub use header::*;
