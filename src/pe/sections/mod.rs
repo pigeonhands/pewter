@@ -8,6 +8,7 @@ pub mod load_config;
 pub mod pdata;
 pub mod rsrc;
 pub mod tls;
+pub mod unwind;
 use crate::containers::Table;
 use crate::error::{PewterError, Result};
 use crate::io::{ReadData, WriteData};
