@@ -4,6 +4,7 @@ pub mod cor20;
 pub mod debug;
 pub mod edata;
 pub mod idata;
+pub mod load_config;
 pub mod pdata;
 pub mod rsrc;
 pub mod tls;
