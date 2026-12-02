@@ -213,3 +213,27 @@ fn reads_needed_libraries() {
     }
     assert!(needed.iter().any(|n| n.starts_with("ld-linux")));
 }
+
+#[test]
+fn fde_ranges_of_own_test_binary_are_in_code() {
+    let exe = std::env::current_exe().unwrap();
+    let data = std::fs::read(&exe).unwrap();
+    if !ElfFile::is_elf(&data) {
+        eprintln!("skipping: not running on an ELF platform");
+        return;
+    }
+    let elf = ElfFile::parse(&data).unwrap();
+    let ranges = elf.read_fde_ranges();
+    assert!(ranges.len() > 100, "only {} FDEs", ranges.len());
+    let executable = |addr: u64| {
+        elf.program_headers.iter().any(|p| {
+            p.segment_type == SegmentType::Load
+                && p.flags.contains(pewter::elf::SegmentFlags::EXECUTE)
+                && addr >= p.vaddr
+                && addr < p.vaddr + p.memory_size
+        })
+    };
+    assert!(ranges
+        .iter()
+        .all(|r| executable(r.pc_begin) && r.pc_end > r.pc_begin));
+}

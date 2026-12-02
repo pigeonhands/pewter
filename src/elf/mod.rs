@@ -2,6 +2,7 @@
 
 pub mod definition;
 mod dynamic;
+mod eh_frame;
 mod file;
 mod header;
 pub mod image;
@@ -14,6 +15,7 @@ mod writer;
 
 pub use definition::{ElfImageDef, SectionDef};
 pub use dynamic::*;
+pub use eh_frame::*;
 pub(crate) use file::c_str;
 pub use file::ElfFile;
 pub use header::*;
