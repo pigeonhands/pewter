@@ -53,8 +53,11 @@ impl ReadData for BaseRelocationBlockHeader {
         let base_rva = reader.read()?;
         let block_size = reader.read()?;
 
-        let relocation_block_size = block_size as usize
-            - (core::mem::size_of_val(&base_rva) + core::mem::size_of_val(&block_size));
+        let relocation_block_size = (block_size as usize)
+            .checked_sub(core::mem::size_of_val(&base_rva) + core::mem::size_of_val(&block_size))
+            .ok_or_else(|| {
+                PewterError::invalid_image_format("Base relocation block smaller than its header")
+            })?;
 
         let mut relocation_data = reader.read_slice(relocation_block_size)?;
         let mut table = Table::new();
@@ -153,5 +156,37 @@ impl ReadData for BaseRelocationBlockOffsets {
             relocation_type: BaseRelocationType::from_u8(reloc_type as u8)?,
             offset,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_smaller_than_header_is_an_error() {
+        // page RVA 0x1000, block size 4 (< the 8-byte header)
+        let data = [0x00, 0x10, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00];
+        assert!(BaseRelocationBlockHeader::read(&mut data.as_slice()).is_err());
+        let parsed = BaseRelocationDataDitectory::parse(
+            &data,
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        );
+        assert!(parsed.is_err());
+    }
+
+    #[test]
+    fn reads_a_block() {
+        // page RVA 0x1000, size 12, two DIR64 entries at 0x10 and 0x18
+        let data = [
+            0x00, 0x10, 0x00, 0x00, 0x0C, 0x00, 0x00, 0x00, 0x10, 0xA0, 0x18, 0xA0,
+        ];
+        let block = BaseRelocationBlockHeader::read(&mut data.as_slice()).unwrap();
+        assert_eq!(block.base_rva, 0x1000);
+        assert_eq!(block.table.len(), 2);
+        assert_eq!(block.table[1].offset, 0x18);
+        assert_eq!(block.table[1].relocation_type, BaseRelocationType::Dir64);
     }
 }
