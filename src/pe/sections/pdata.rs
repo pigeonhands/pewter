@@ -4,8 +4,9 @@
 //! The target platform determines which of the three function table entry format variations described below is used.
 
 use crate::{
+    containers::Table,
     error::Result,
-    io::{ReadData, WriteData},
+    io::{ReadData, Reader, WriteData},
     pe::coff::{CoffFileHeader, ImageFileMachine},
 };
 
@@ -17,9 +18,21 @@ use super::ParseSectionData;
 pub enum ExceptionHandlerDataDirectory {
     #[default]
     Unsupported,
-    Mips32(Mips32ExceptionHandlerTable),
-    ArmPowerPCSH4WindowsCE(ArmPowerPCSH4WindowsCEExceptionHandlerTable),
-    X64(X64ExceptionHandlerTable),
+    /// Every MIPS function table entry.
+    Mips32(Table<Mips32ExceptionHandlerTable>),
+    /// Every ARM/PowerPC/SH4 Windows CE function table entry.
+    ArmPowerPCSH4WindowsCE(Table<ArmPowerPCSH4WindowsCEExceptionHandlerTable>),
+    /// Every x64 `RUNTIME_FUNCTION` record.
+    X64(Table<X64ExceptionHandlerTable>),
+}
+
+/// Reads `T` records until fewer than `record_size` bytes are left.
+fn read_all<T: ReadData>(mut reader: &[u8], record_size: usize) -> Result<Table<T>> {
+    let mut table = Table::with_capacity(reader.len() / record_size);
+    while reader.len() >= record_size {
+        table.push(reader.read()?);
+    }
+    Ok(table)
 }
 
 impl ParseSectionData for ExceptionHandlerDataDirectory {
@@ -29,18 +42,15 @@ impl ParseSectionData for ExceptionHandlerDataDirectory {
         _: &crate::pe::optional_header::OptionalHeader,
         coff_header: &CoffFileHeader,
     ) -> Result<Self> {
-        let mut reader = section_data;
         let val = match coff_header.machine {
             ImageFileMachine::MipsFPU | ImageFileMachine::R4000 => {
-                Self::Mips32(Mips32ExceptionHandlerTable::read(&mut reader)?)
+                Self::Mips32(read_all(section_data, 20)?)
             }
             ImageFileMachine::Arm | ImageFileMachine::PowerPC | ImageFileMachine::PowerPCFP => {
-                Self::ArmPowerPCSH4WindowsCE(ArmPowerPCSH4WindowsCEExceptionHandlerTable::read(
-                    &mut reader,
-                )?)
+                Self::ArmPowerPCSH4WindowsCE(read_all(section_data, 8)?)
             }
             ImageFileMachine::Arm64 | ImageFileMachine::RiscV64 | ImageFileMachine::Amd64 => {
-                Self::X64(X64ExceptionHandlerTable::read(&mut reader)?)
+                Self::X64(read_all(section_data, 12)?)
             }
             _ => Self::Unsupported,
         };
@@ -51,9 +61,15 @@ impl ParseSectionData for ExceptionHandlerDataDirectory {
 impl WriteData for &ExceptionHandlerDataDirectory {
     fn write_to(self, writer: &mut impl crate::io::Writer) -> Result<()> {
         match self {
-            ExceptionHandlerDataDirectory::Mips32(exc) => writer.write(exc),
-            ExceptionHandlerDataDirectory::ArmPowerPCSH4WindowsCE(exec) => writer.write(exec),
-            ExceptionHandlerDataDirectory::X64(exec) => writer.write(exec),
+            ExceptionHandlerDataDirectory::Mips32(table) => {
+                table.iter().try_for_each(|entry| writer.write(entry))
+            }
+            ExceptionHandlerDataDirectory::ArmPowerPCSH4WindowsCE(table) => {
+                table.iter().try_for_each(|entry| writer.write(entry))
+            }
+            ExceptionHandlerDataDirectory::X64(table) => {
+                table.iter().try_for_each(|entry| writer.write(entry))
+            }
             ExceptionHandlerDataDirectory::Unsupported => Ok(()),
         }
     }
@@ -197,5 +213,45 @@ impl WriteData for &X64ExceptionHandlerTable {
         writer.write(self.end_address)?;
         writer.write(self.unwind_infomation)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::io::Writer;
+    use crate::vec::Vec;
+
+    #[test]
+    fn reads_every_x64_runtime_function() {
+        let mut data = Vec::new();
+        for i in 0..3u32 {
+            data.extend_from_slice(&(0x1000 + i * 0x20).to_le_bytes());
+            data.extend_from_slice(&(0x1010 + i * 0x20).to_le_bytes());
+            data.extend_from_slice(&(0x5000 + i * 8).to_le_bytes());
+        }
+        data.extend_from_slice(&[0, 0]); // trailing partial record is ignored
+        let coff = CoffFileHeader {
+            machine: ImageFileMachine::Amd64,
+            ..Default::default()
+        };
+        let dir = ExceptionHandlerDataDirectory::parse(
+            &data,
+            &Default::default(),
+            &Default::default(),
+            &coff,
+        )
+        .unwrap();
+        let ExceptionHandlerDataDirectory::X64(table) = &dir else {
+            panic!("expected x64 table");
+        };
+        assert_eq!(table.len(), 3);
+        assert_eq!(table[2].begin_address, 0x1040);
+        assert_eq!(table[2].end_address, 0x1050);
+        assert_eq!(table[2].unwind_infomation, 0x5010);
+
+        let mut written = Vec::new();
+        written.write(&dir).unwrap();
+        assert_eq!(written, data[..36]);
     }
 }
