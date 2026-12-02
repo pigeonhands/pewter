@@ -1,6 +1,7 @@
 pub mod base_relocation;
 pub mod certificate;
 pub mod cor20;
+pub mod debug;
 pub mod edata;
 pub mod idata;
 pub mod pdata;
