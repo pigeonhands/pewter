@@ -87,7 +87,7 @@ impl SectionTable {
         func: impl FnMut(&[u8]) -> Result<T>,
     ) -> Result<Option<T>> {
         self.find_rva_data(file_bytes, data_directory.virtual_address as usize)
-            .map(|data| &data[..data_directory.size as usize])
+            .map(|data| &data[..data.len().min(data_directory.size as usize)])
             .map(func)
             .transpose()
     }
@@ -282,9 +282,20 @@ impl SectionTableRow {
         (section_start, section_end)
     }
 
+    /// The file bytes from `virtual_address` to the end of the section's raw
+    /// data; empty when the address is outside the raw data (e.g. in the
+    /// zero-filled tail) or the range is outside `image_base`.
     pub fn get_data<'a>(&self, image_base: &'a [u8], virtual_address: usize) -> &'a [u8] {
-        let (section_start, section_end) = self.get_data_range(virtual_address);
-        &image_base[section_start..section_end]
+        let Some(section_offset) = virtual_address.checked_sub(self.virtual_address as usize)
+        else {
+            return &[];
+        };
+        let raw_start = self.pointer_to_raw_data as usize;
+        let raw_end = raw_start.saturating_add(self.size_of_raw_data as usize);
+        raw_start
+            .checked_add(section_offset)
+            .and_then(|start| image_base.get(start..raw_end))
+            .unwrap_or(&[])
     }
 
     pub fn try_get_data<'a>(
@@ -347,7 +358,7 @@ impl<'a> Sections<'a> {
             .into_iter()
             .map(|section_row| {
                 let heap_start = section_row.pointer_to_raw_data as usize;
-                let heap_end = heap_start + section_row.size_of_raw_data as usize;
+                let heap_end = heap_start.saturating_add(section_row.size_of_raw_data as usize);
                 let bytes = file_bytes.get(heap_start..heap_end).ok_or_else(|| {
                     PewterError::invalid_image_format(
                         "Cant map pointer_to_raw_data for section into file",
@@ -387,7 +398,7 @@ impl<'a> Sections<'a> {
         func: impl FnMut(&[u8]) -> Result<T>,
     ) -> Result<Option<T>> {
         self.find_rva_data(data_directory.virtual_address as usize)
-            .map(|data| &data[..data_directory.size as usize])
+            .map(|data| &data[..data.len().min(data_directory.size as usize)])
             .map(func)
             .transpose()
     }
@@ -409,9 +420,13 @@ impl<'a> SectionRow<'a> {
         (section_start, section_end)
     }
 
+    /// The section's raw data from `virtual_address` on; empty when the
+    /// address is before the section or in its zero-filled tail.
     pub fn get_data(&self, virtual_address: usize) -> &'a [u8] {
-        let section_offset = virtual_address - self.row.virtual_address as usize;
-        &self.data[section_offset..]
+        virtual_address
+            .checked_sub(self.row.virtual_address as usize)
+            .and_then(|offset| self.data.get(offset..))
+            .unwrap_or(&[])
     }
 }
 
@@ -494,5 +509,36 @@ mod tests {
         let text_section = section_table.get_by_name(".text");
         assert!(text_section.is_some());
         assert_eq!(section_table.get_by_name(".text"), section_table.last())
+    }
+
+    #[test]
+    fn get_data_in_zero_fill_tail_is_empty() {
+        let file = [0xAAu8; 0x20];
+        let row = SectionTableRow {
+            virtual_address: 0x1000,
+            virtual_size: 0x100,
+            pointer_to_raw_data: 0x10,
+            size_of_raw_data: 0x10,
+            ..Default::default()
+        };
+        let section = SectionRow {
+            row: row.clone(),
+            data: &file[0x10..0x20],
+        };
+        assert_eq!(section.get_data(0x1008).len(), 8);
+        assert!(section.get_data(0x1080).is_empty());
+        assert!(section.get_data(0x800).is_empty());
+        assert_eq!(row.get_data(&file, 0x1008).len(), 8);
+        assert!(row.get_data(&file, 0x1080).is_empty());
+
+        let sections = Sections(Table(vec![section]));
+        let dir = ImageDataDirectory {
+            virtual_address: 0x1008,
+            size: 0x40,
+        };
+        let len = sections
+            .find_data_directory_data_map(&dir, |d| Ok(d.len()))
+            .unwrap();
+        assert_eq!(len, Some(8));
     }
 }
